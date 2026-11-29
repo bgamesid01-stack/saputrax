@@ -5,6 +5,8 @@ local Lighting = game:GetService("Lighting")
 local UIS = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local CollectionService = game:GetService("CollectionService")
+local StarterGui = game:GetService("StarterGui")
+local Stats = game:GetService("Stats")
 
 -- ===== PENGATURAN (ubah sesuai selera) =====
 local CONFIG = {
@@ -13,6 +15,7 @@ local CONFIG = {
 	QualityLevel = 1,          -- 1 (paling ringan) sampai 21
 	FrameBudgetMs = 2,         -- waktu maksimal per frame untuk memproses (ms)
 	DebugPrint = false,        -- cetak jumlah objek yang diproses ke Output
+	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
 
 	-- Keadaan awal tiap fitur (bisa diubah lewat UI saat bermain)
 	Defaults = {
@@ -20,11 +23,13 @@ local CONFIG = {
 		shadows = true,   -- matikan shadow
 		lighting = true,  -- matikan fog dan pantulan lingkungan
 		terrain = true,   -- air dan dekorasi terrain disederhanakan
-		post = true,      -- Bloom, Blur, SunRays, DepthOfField, Atmosphere
-		particles = true, -- Particle, Trail, Smoke, Fire, Sparkles
+		post = true,      -- Bloom, Blur, SunRays, DepthOfField, ColorCorrection, Clouds, Atmosphere
+		particles = true, -- Particle, Trail, Smoke, Fire, Sparkles, Beam, Highlight
 		materials = true, -- part jadi SmoothPlastic, tanpa reflectance
 		mesh = true,      -- RenderFidelity = Performance
 		hide = true,      -- part tembus (CanCollide=false) jadi transparan
+		ui3d = true,      -- BillboardGui jauh tidak digambar
+		coregui = false,  -- matikan chat dan player list bawaan (default mati)
 	},
 
 	-- PERMANEN: menghapus SurfaceAppearance tidak bisa dikembalikan lewat UI
@@ -36,14 +41,14 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.2.4"
+local VERSION = "1.2.6"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
 	return
 end
 
--- Cegah salinan ganda dari versi ini
+-- Cegah salinan ganda
 if _G.__MobileOptimizer then
 	warn("[MobileOptimizer] Sudah ada salinan yang berjalan (v" .. tostring(_G.__MobileOptimizer)
 		.. "). Salinan ini dihentikan. Hapus script MobileOptimizer yang ganda.")
@@ -62,10 +67,12 @@ local FEATURES = {
 	{ key = "lighting",  label = "Lighting ringan",        objects = false },
 	{ key = "terrain",   label = "Air & terrain",          objects = false },
 	{ key = "post",      label = "Efek layar & atmosfer",  objects = true },
-	{ key = "particles", label = "Particle & trail",       objects = true },
+	{ key = "particles", label = "Particle, trail & efek", objects = true },
 	{ key = "materials", label = "Material polos",         objects = true },
 	{ key = "mesh",      label = "Mesh ringan",            objects = true },
 	{ key = "hide",      label = "Part tembus transparan", objects = true },
+	{ key = "ui3d",      label = "Billboard jauh",         objects = true },
+	{ key = "coregui",   label = "Chat & player list",     objects = false },
 }
 
 local OBJECT_FEATURE = {}
@@ -127,6 +134,30 @@ local function syncGlobal(id, inst, prop, on, newValue)
 	end
 end
 
+-- Chat dan player list bawaan Roblox
+local CORE_TYPES = { Enum.CoreGuiType.PlayerList, Enum.CoreGuiType.Chat }
+local CSaved = {}
+
+local function applyCoreGui()
+	local on = eff("coregui")
+	for _, coreType in ipairs(CORE_TYPES) do
+		local readable, cur = pcall(StarterGui.GetCoreGuiEnabled, StarterGui, coreType)
+		if readable then
+			if on then
+				if cur then
+					CSaved[coreType] = true -- hanya yang kita matikan sendiri
+					pcall(StarterGui.SetCoreGuiEnabled, StarterGui, coreType, false)
+				end
+			elseif CSaved[coreType] then
+				CSaved[coreType] = nil
+				if not cur then
+					pcall(StarterGui.SetCoreGuiEnabled, StarterGui, coreType, true)
+				end
+			end
+		end
+	end
+end
+
 local function applyGlobal()
 	syncGlobal("quality", settings().Rendering, "QualityLevel", eff("quality"), qualityTarget)
 	syncGlobal("shadows", Lighting, "GlobalShadows", eff("shadows"), false)
@@ -142,6 +173,8 @@ local function applyGlobal()
 		syncGlobal("t_waveSpeed", terrain, "WaterWaveSpeed", on, 0)
 		syncGlobal("t_reflect", terrain, "WaterReflectance", on, 0)
 	end
+
+	applyCoreGui()
 end
 
 -- ---------- Optimasi per objek ----------
@@ -150,6 +183,8 @@ local POST_EFFECTS = {
 	BlurEffect = true,
 	SunRaysEffect = true,
 	DepthOfFieldEffect = true,
+	ColorCorrectionEffect = true,
+	Clouds = true,
 }
 
 local PARTICLES = {
@@ -158,6 +193,8 @@ local PARTICLES = {
 	Smoke = true,
 	Fire = true,
 	Sparkles = true,
+	Beam = true,
+	Highlight = true,
 }
 
 local excludeNames = {}
@@ -193,7 +230,7 @@ end
 
 local function isRelevant(obj)
 	local cls = obj.ClassName
-	if PARTICLES[cls] or POST_EFFECTS[cls] or cls == "Atmosphere" then
+	if PARTICLES[cls] or POST_EFFECTS[cls] or cls == "Atmosphere" or cls == "BillboardGui" then
 		return true
 	end
 	if cls == "SurfaceAppearance" then
@@ -206,8 +243,7 @@ end
   Nilai asli disimpan sebagai Attribute di objek itu sendiri:
     MO_<NamaProperti> = nilai asli
     MO_touched        = penanda bahwa objek pernah diubah
-  Attribute ikut hidup dan mati bersama objeknya, jadi tidak perlu tabel
-  Lua dan tidak bisa "hilang" di tengah jalan. Perubahan Attribute di
+  Attribute ikut hidup dan mati bersama objeknya. Perubahan Attribute di
   client tidak direplikasi ke server.
 
   wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue
@@ -239,6 +275,8 @@ local function setProp(obj, key, wantOn, newValue, touched)
 		if cur ~= newValue then
 			if ENUM_OF[key] then
 				obj:SetAttribute(attr, cur.Name)
+			elseif cur == math.huge then
+				obj:SetAttribute(attr, "inf") -- tak tak terhingga disimpan sebagai teks
 			else
 				obj:SetAttribute(attr, cur)
 			end
@@ -253,6 +291,8 @@ local function setProp(obj, key, wantOn, newValue, touched)
 				local enumType = ENUM_OF[key]
 				if enumType then
 					old = enumType[old]
+				elseif old == "inf" then
+					old = math.huge
 				end
 				obj[key] = old
 			end
@@ -274,6 +314,12 @@ local function sync(obj)
 		setProp(obj, "Enabled", eff("post") and not excluded, false, touched)
 	elseif PARTICLES[cls] then
 		setProp(obj, "Enabled", eff("particles") and not excluded, false, touched)
+	elseif cls == "BillboardGui" then
+		-- Hanya batasi yang jaraknya lebih jauh dari batas (>= agar stabil
+		-- setelah nilai kita sendiri terpasang)
+		local cap = CONFIG.BillboardMaxDistance
+		local want = eff("ui3d") and not excluded and obj.MaxDistance >= cap
+		setProp(obj, "MaxDistance", want, cap, touched)
 	elseif cls == "SurfaceAppearance" then
 		if active and not excluded then
 			obj:Destroy()
@@ -302,14 +348,22 @@ local queue, head, tail = {}, 1, 0
 local processed = setmetatable({}, { __mode = "k" }) -- obj -> versi pengaturan
 local version = 1
 local connection = nil
-local budget = CONFIG.FrameBudgetMs / 1000
+local baseBudget = CONFIG.FrameBudgetMs / 1000
 local batchCount = 0
 local errorCount = 0
 local warnedCount = 0
 
 local setStatus = function(_) end -- diisi saat UI dibuat
 
-local function step()
+local function step(dt)
+	-- Budget menyesuaikan diri: kecil saat frame sedang lambat
+	local budget = baseBudget
+	if dt > 0.05 then
+		budget = baseBudget * 0.25
+	elseif dt > 0.034 then
+		budget = baseBudget * 0.5
+	end
+
 	local deadline = os.clock() + budget
 	local n = 0
 	while head <= tail do
@@ -417,6 +471,23 @@ local function onToggle(key)
 	end
 end
 
+-- Ping dalam ms (round trip), atau nil jika tidak bisa dibaca
+local function readPing()
+	local ok, value = pcall(function()
+		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(value) == "number" then
+		return value
+	end
+	local ok2, p = pcall(function()
+		return Players.LocalPlayer:GetNetworkPing() * 1000
+	end)
+	if ok2 and type(p) == "number" then
+		return p
+	end
+	return nil
+end
+
 local function buildUI()
 	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
@@ -453,20 +524,20 @@ local function buildUI()
 	panel.Visible = false
 	panel.AnchorPoint = Vector2.new(0, 0.5)
 	panel.Position = UDim2.new(0, 66, 0.5, 0)
-	panel.Size = UDim2.new(0, 230, 0.75, 0)
+	panel.Size = UDim2.new(0, 230, 0.8, 0)
 	panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 	panel.BackgroundTransparency = 0.1
 	local c2 = Instance.new("UICorner")
 	c2.CornerRadius = UDim.new(0, 10)
 	c2.Parent = panel
 	local limit = Instance.new("UISizeConstraint")
-	limit.MaxSize = Vector2.new(230, 340)
+	limit.MaxSize = Vector2.new(230, 360)
 	limit.Parent = panel
 	panel.Parent = gui
 
 	local list = Instance.new("ScrollingFrame")
 	list.Position = UDim2.new(0, 6, 0, 6)
-	list.Size = UDim2.new(1, -12, 1, -34)
+	list.Size = UDim2.new(1, -12, 1, -58)
 	list.BackgroundTransparency = 1
 	list.BorderSizePixel = 0
 	list.ScrollBarThickness = 4
@@ -477,6 +548,17 @@ local function buildUI()
 	layout.Padding = UDim.new(0, 4)
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	layout.Parent = list
+
+	local meter = Instance.new("TextLabel")
+	meter.Position = UDim2.new(0, 6, 1, -52)
+	meter.Size = UDim2.new(1, -12, 0, 22)
+	meter.BackgroundTransparency = 1
+	meter.TextColor3 = Color3.fromRGB(235, 235, 245)
+	meter.Font = Enum.Font.GothamMedium
+	meter.TextSize = 13
+	meter.TextXAlignment = Enum.TextXAlignment.Left
+	meter.Text = "FPS -"
+	meter.Parent = panel
 
 	local status = Instance.new("TextLabel")
 	status.Position = UDim2.new(0, 6, 1, -26)
@@ -492,16 +574,53 @@ local function buildUI()
 		status.Text = text
 	end
 
+	-- Meter FPS dan ping: hanya berjalan saat panel terbuka
+	local meterConn = nil
+	local function startMeter()
+		if meterConn then
+			return
+		end
+		local frames, acc = 0, 0
+		meterConn = RunService.Heartbeat:Connect(function(dt)
+			frames += 1
+			acc += dt
+			if acc >= 1 then
+				local fps = frames / acc
+				frames, acc = 0, 0
+				local ping = readPing()
+				local hint = ""
+				if fps < 30 then
+					hint = " · HP berat"
+				elseif ping and ping > 200 then
+					hint = " · koneksi"
+				end
+				meter.Text = ("FPS %d · %s%s"):format(
+					math.floor(fps + 0.5),
+					ping and (math.floor(ping + 0.5) .. " ms") or "- ms",
+					hint
+				)
+			end
+		end)
+	end
+	local function stopMeter()
+		if meterConn then
+			meterConn:Disconnect()
+			meterConn = nil
+		end
+	end
+
 	local function makeRow(order, label, get, onClick, dependsOnMaster)
 		local btn = Instance.new("TextButton")
 		btn.LayoutOrder = order
 		btn.Size = UDim2.new(1, -8, 0, 32)
 		btn.Font = Enum.Font.GothamMedium
-		btn.TextSize = 14
+		btn.TextSize = 13
 		btn.TextColor3 = Color3.new(1, 1, 1)
 		btn.TextXAlignment = Enum.TextXAlignment.Left
+		btn.TextTruncate = Enum.TextTruncate.AtEnd
 		local pad = Instance.new("UIPadding")
 		pad.PaddingLeft = UDim.new(0, 10)
+		pad.PaddingRight = UDim.new(0, 6)
 		pad.Parent = btn
 		local corner = Instance.new("UICorner")
 		corner.CornerRadius = UDim.new(0, 6)
@@ -533,6 +652,11 @@ local function buildUI()
 
 	openBtn.Activated:Connect(function()
 		panel.Visible = not panel.Visible
+		if panel.Visible then
+			startMeter()
+		else
+			stopMeter()
+		end
 	end)
 
 	refreshUI()
