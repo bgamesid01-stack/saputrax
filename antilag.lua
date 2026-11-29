@@ -1,4 +1,4 @@
-
+]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -11,7 +11,7 @@ local CollectionService = game:GetService("CollectionService")
 local CONFIG = {
 	ForceOnAllDevices = false, -- true = aktif juga di PC (untuk tes)
 	ShowUI = true,             -- tampilkan tombol OPT dan panel saklar
-	QualityLevel = 1,          -- 1 (paling ringan) sampai 10
+	QualityLevel = 1,          -- 1 (paling ringan) sampai 21
 	FrameBudgetMs = 2,         -- waktu maksimal per frame untuk memproses (ms)
 	DebugPrint = false,        -- cetak jumlah objek yang diproses ke Output
 
@@ -72,74 +72,70 @@ local function eff(key)
 	return active and flags[key]
 end
 
--- ---------- Nilai asli (untuk restore) ----------
-local function safeGet(inst, prop)
-	local ok, value = pcall(function()
-		return inst[prop]
-	end)
-	if ok then
-		return value
-	end
-	return nil
-end
-
+-- ---------- Pengaturan global ----------
 local function trySet(inst, prop, value)
 	pcall(function()
 		inst[prop] = value
 	end)
 end
 
-local terrain = Workspace:FindFirstChildOfClass("Terrain")
-local G = {
-	quality = safeGet(settings().Rendering, "QualityLevel"),
-	shadows = Lighting.GlobalShadows,
-	fogEnd = Lighting.FogEnd,
-	specular = safeGet(Lighting, "EnvironmentSpecularScale"),
-}
-if terrain then
-	G.decoration = safeGet(terrain, "Decoration")
-	G.waveSize = safeGet(terrain, "WaterWaveSize")
-	G.waveSpeed = safeGet(terrain, "WaterWaveSpeed")
-	G.reflectance = safeGet(terrain, "WaterReflectance")
+local function resolveQuality(n)
+	for _, item in ipairs(Enum.QualityLevel:GetEnumItems()) do
+		if item.Value == n then
+			return item
+		end
+	end
+	return Enum.QualityLevel.Level01
 end
 
--- Pengaturan global (murah, langsung diterapkan)
-local function applyGlobal()
-	if G.quality ~= nil then
-		trySet(settings().Rendering, "QualityLevel", eff("quality") and CONFIG.QualityLevel or G.quality)
+local qualityTarget = resolveQuality(CONFIG.QualityLevel)
+local terrain = Workspace:FindFirstChildOfClass("Terrain")
+
+-- Nilai asli global disimpan di sini. Restore hanya dilakukan jika nilai
+-- saat ini masih sama dengan nilai yang kita pasang (belum diubah game).
+local GSaved = {}
+
+local function syncGlobal(id, inst, prop, on, newValue)
+	local readable, cur = pcall(function()
+		return inst[prop]
+	end)
+	if not readable then
+		return
 	end
-
-	Lighting.GlobalShadows = if eff("shadows") then false else G.shadows
-
-	if eff("lighting") then
-		Lighting.FogEnd = 1e6
-		if G.specular ~= nil then
-			trySet(Lighting, "EnvironmentSpecularScale", 0)
+	if on then
+		if cur ~= newValue then
+			GSaved[id] = cur -- nilai saat ini dianggap nilai asli
+			trySet(inst, prop, newValue)
 		end
 	else
-		Lighting.FogEnd = G.fogEnd
-		if G.specular ~= nil then
-			trySet(Lighting, "EnvironmentSpecularScale", G.specular)
+		local old = GSaved[id]
+		if old ~= nil then
+			GSaved[id] = nil
+			if cur == newValue then
+				trySet(inst, prop, old)
+			end
 		end
 	end
+end
+
+local function applyGlobal()
+	syncGlobal("quality", settings().Rendering, "QualityLevel", eff("quality"), qualityTarget)
+	syncGlobal("shadows", Lighting, "GlobalShadows", eff("shadows"), false)
+
+	local light = eff("lighting")
+	syncGlobal("fog", Lighting, "FogEnd", light, 1e6)
+	syncGlobal("specular", Lighting, "EnvironmentSpecularScale", light, 0)
 
 	if terrain then
 		local on = eff("terrain")
-		if G.decoration ~= nil then
-			trySet(terrain, "Decoration", if on then false else G.decoration)
-		end
-		if G.waveSize ~= nil then
-			trySet(terrain, "WaterWaveSize", if on then 0 else G.waveSize)
-		end
-		if G.waveSpeed ~= nil then
-			trySet(terrain, "WaterWaveSpeed", if on then 0 else G.waveSpeed)
-		end
-		if G.reflectance ~= nil then
-			trySet(terrain, "WaterReflectance", if on then 0 else G.reflectance)
-		end
+		syncGlobal("t_decoration", terrain, "Decoration", on, false)
+		syncGlobal("t_waveSize", terrain, "WaterWaveSize", on, 0)
+		syncGlobal("t_waveSpeed", terrain, "WaterWaveSpeed", on, 0)
+		syncGlobal("t_reflect", terrain, "WaterReflectance", on, 0)
 	end
 end
 
+-- ---------- Optimasi per objek ----------
 local POST_EFFECTS = {
 	BloomEffect = true,
 	BlurEffect = true,
@@ -160,6 +156,7 @@ for _, name in ipairs(CONFIG.ExcludeNames) do
 	excludeNames[name] = true
 end
 
+-- Objek dikecualikan jika dirinya atau salah satu induknya ditandai
 local function isExcluded(obj)
 	local cur = obj
 	while cur and cur ~= Workspace and cur ~= Lighting and cur ~= game do
@@ -173,6 +170,7 @@ local function isExcluded(obj)
 	return false
 end
 
+-- Bagian dari karakter? (agar aksesori/badan tidak ikut hilang)
 local function isInCharacter(obj)
 	local model = obj:FindFirstAncestorOfClass("Model")
 	while model do
@@ -195,25 +193,40 @@ local function isRelevant(obj)
 	return cls ~= "Terrain" and obj:IsA("BasePart")
 end
 
-local orig = setmetatable({}, { __mode = "k" }) 
+-- Nilai asli per objek (weak: tidak menahan memori)
+local orig = setmetatable({}, { __mode = "k" })
 
+--[[
+  wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue
+                   (baru pertama kali, atau game mengubahnya), simpan nilai
+                   saat ini sebagai nilai asli lalu pasang newValue.
+  wantOn = false : kembalikan nilai asli, tetapi hanya jika nilai saat ini
+                   masih newValue. Jika game sudah mengubahnya, biarkan.
+]]
 local function setProp(obj, key, wantOn, newValue)
 	local saved = orig[obj]
 	if wantOn then
-		if saved == nil then
-			saved = {}
-			orig[obj] = saved
-		end
-		if saved[key] == nil then
-			saved[key] = obj[key]
+		local cur = obj[key]
+		if cur ~= newValue then
+			if saved == nil then
+				saved = {}
+				orig[obj] = saved
+			end
+			saved[key] = cur
 			obj[key] = newValue
 		end
-	elseif saved ~= nil and saved[key] ~= nil then
-		obj[key] = saved[key]
-		saved[key] = nil
+	elseif saved ~= nil then
+		local old = saved[key]
+		if old ~= nil then
+			saved[key] = nil
+			if obj[key] == newValue then
+				obj[key] = old
+			end
+		end
 	end
 end
 
+-- Samakan keadaan objek dengan pengaturan saat ini (idempoten)
 local function sync(obj)
 	local cls = obj.ClassName
 	local excluded = active and isExcluded(obj)
@@ -231,30 +244,34 @@ local function sync(obj)
 			obj:Destroy()
 		end
 	else
-		local ok = not excluded
-		setProp(obj, "CastShadow", eff("shadows") and ok, false)
+		local allowed = not excluded
+		setProp(obj, "CastShadow", eff("shadows") and allowed, false)
 
-		local mat = eff("materials") and ok
+		local mat = eff("materials") and allowed
 		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic)
 		setProp(obj, "Reflectance", mat, 0)
 
-		if cls == "MeshPart" then
-			setProp(obj, "RenderFidelity", eff("mesh") and ok, Enum.RenderFidelity.Performance)
-		end
-
-		local hide = eff("hide") and ok and not obj.CanCollide and not isInCharacter(obj)
+		local hide = eff("hide") and allowed and not obj.CanCollide and not isInCharacter(obj)
 		setProp(obj, "Transparency", hide, 1)
+
+		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
+		-- memutus langkah lain
+		if cls == "MeshPart" then
+			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance)
+		end
 	end
 end
 
+-- ---------- Antrean pemrosesan (per frame, dengan batas waktu) ----------
 local queue, head, tail = {}, 1, 0
-local processed = setmetatable({}, { __mode = "k" }) 
+local processed = setmetatable({}, { __mode = "k" }) -- obj -> versi pengaturan
 local version = 1
 local connection = nil
 local budget = CONFIG.FrameBudgetMs / 1000
 local batchCount = 0
+local errorCount = 0
 
-local setStatus = function(_) end 
+local setStatus = function(_) end -- diisi saat UI dibuat
 
 local function step()
 	local deadline = os.clock() + budget
@@ -265,20 +282,25 @@ local function step()
 		head += 1
 		if obj and processed[obj] ~= version and isRelevant(obj) then
 			processed[obj] = version
-			sync(obj)
+			local success = pcall(sync, obj)
 			batchCount += 1
+			if not success then
+				errorCount += 1
+			end
 		end
 		n += 1
 		if n % 32 == 0 and os.clock() >= deadline then
 			return
 		end
 	end
-	
+
+	-- Antrean kosong: reset dan matikan koneksi sampai ada pekerjaan baru
 	queue, head, tail = {}, 1, 0
 	if CONFIG.DebugPrint and batchCount > 0 then
-		print(("[MobileOptimizer v1.2.2] %d objek diproses"):format(batchCount))
+		print(("[MobileOptimizer v1.2.3] %d objek diproses, %d gagal"):format(batchCount, errorCount))
 	end
 	batchCount = 0
+	errorCount = 0
 	if connection then
 		connection:Disconnect()
 		connection = nil
@@ -312,7 +334,7 @@ local function scheduleRescan()
 		return
 	end
 	rescanPending = true
-	task.delay(0.25, function() 
+	task.delay(0.25, function() -- gabungkan klik beruntun
 		rescanPending = false
 		rescan()
 	end)
@@ -466,6 +488,7 @@ local function buildUI()
 	gui.Parent = playerGui
 end
 
+-- ---------- Jalankan ----------
 applyGlobal()
 
 if CONFIG.ShowUI then
