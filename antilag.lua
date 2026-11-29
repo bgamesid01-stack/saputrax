@@ -1,4 +1,3 @@
-]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -37,10 +36,20 @@ local CONFIG = {
 }
 -- ===========================================
 
+local VERSION = "1.2.4"
+
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
 	return
 end
+
+-- Cegah salinan ganda dari versi ini
+if _G.__MobileOptimizer then
+	warn("[MobileOptimizer] Sudah ada salinan yang berjalan (v" .. tostring(_G.__MobileOptimizer)
+		.. "). Salinan ini dihentikan. Hapus script MobileOptimizer yang ganda.")
+	return
+end
+_G.__MobileOptimizer = VERSION
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -91,8 +100,8 @@ end
 local qualityTarget = resolveQuality(CONFIG.QualityLevel)
 local terrain = Workspace:FindFirstChildOfClass("Terrain")
 
--- Nilai asli global disimpan di sini. Restore hanya dilakukan jika nilai
--- saat ini masih sama dengan nilai yang kita pasang (belum diubah game).
+-- Nilai asli global (kunci berupa string, aman). Restore hanya dilakukan
+-- jika nilai saat ini masih sama dengan yang kita pasang.
 local GSaved = {}
 
 local function syncGlobal(id, inst, prop, on, newValue)
@@ -104,7 +113,7 @@ local function syncGlobal(id, inst, prop, on, newValue)
 	end
 	if on then
 		if cur ~= newValue then
-			GSaved[id] = cur -- nilai saat ini dianggap nilai asli
+			GSaved[id] = cur
 			trySet(inst, prop, newValue)
 		end
 	else
@@ -193,33 +202,58 @@ local function isRelevant(obj)
 	return cls ~= "Terrain" and obj:IsA("BasePart")
 end
 
--- Nilai asli per objek (weak: tidak menahan memori)
-local orig = setmetatable({}, { __mode = "k" })
-
 --[[
+  Nilai asli disimpan sebagai Attribute di objek itu sendiri:
+    MO_<NamaProperti> = nilai asli
+    MO_touched        = penanda bahwa objek pernah diubah
+  Attribute ikut hidup dan mati bersama objeknya, jadi tidak perlu tabel
+  Lua dan tidak bisa "hilang" di tengah jalan. Perubahan Attribute di
+  client tidak direplikasi ke server.
+
   wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue
-                   (baru pertama kali, atau game mengubahnya), simpan nilai
-                   saat ini sebagai nilai asli lalu pasang newValue.
-  wantOn = false : kembalikan nilai asli, tetapi hanya jika nilai saat ini
-                   masih newValue. Jika game sudah mengubahnya, biarkan.
+                   (pertama kali, atau game mengubahnya), simpan nilai saat
+                   ini sebagai nilai asli lalu pasang newValue.
+  wantOn = false : kembalikan nilai asli, hanya jika nilai saat ini masih
+                   newValue (belum diubah game).
 ]]
-local function setProp(obj, key, wantOn, newValue)
-	local saved = orig[obj]
+local MARK = "MO_touched"
+
+local ATTR = setmetatable({}, {
+	__index = function(t, key)
+		local name = "MO_" .. key
+		t[key] = name
+		return name
+	end,
+})
+
+-- Attribute tidak mendukung Enum, jadi disimpan sebagai nama (string)
+local ENUM_OF = {
+	Material = Enum.Material,
+	RenderFidelity = Enum.RenderFidelity,
+}
+
+local function setProp(obj, key, wantOn, newValue, touched)
+	local attr = ATTR[key]
 	if wantOn then
 		local cur = obj[key]
 		if cur ~= newValue then
-			if saved == nil then
-				saved = {}
-				orig[obj] = saved
+			if ENUM_OF[key] then
+				obj:SetAttribute(attr, cur.Name)
+			else
+				obj:SetAttribute(attr, cur)
 			end
-			saved[key] = cur
+			obj:SetAttribute(MARK, true)
 			obj[key] = newValue
 		end
-	elseif saved ~= nil then
-		local old = saved[key]
+	elseif touched then
+		local old = obj:GetAttribute(attr)
 		if old ~= nil then
-			saved[key] = nil
+			obj:SetAttribute(attr, nil)
 			if obj[key] == newValue then
+				local enumType = ENUM_OF[key]
+				if enumType then
+					old = enumType[old]
+				end
 				obj[key] = old
 			end
 		end
@@ -230,34 +264,35 @@ end
 local function sync(obj)
 	local cls = obj.ClassName
 	local excluded = active and isExcluded(obj)
+	local touched = obj:GetAttribute(MARK) == true
 
 	if cls == "Atmosphere" then
 		local on = eff("post") and not excluded
-		setProp(obj, "Density", on, 0)
-		setProp(obj, "Haze", on, 0)
+		setProp(obj, "Density", on, 0, touched)
+		setProp(obj, "Haze", on, 0, touched)
 	elseif POST_EFFECTS[cls] then
-		setProp(obj, "Enabled", eff("post") and not excluded, false)
+		setProp(obj, "Enabled", eff("post") and not excluded, false, touched)
 	elseif PARTICLES[cls] then
-		setProp(obj, "Enabled", eff("particles") and not excluded, false)
+		setProp(obj, "Enabled", eff("particles") and not excluded, false, touched)
 	elseif cls == "SurfaceAppearance" then
 		if active and not excluded then
 			obj:Destroy()
 		end
 	else
 		local allowed = not excluded
-		setProp(obj, "CastShadow", eff("shadows") and allowed, false)
+		setProp(obj, "CastShadow", eff("shadows") and allowed, false, touched)
 
 		local mat = eff("materials") and allowed
-		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic)
-		setProp(obj, "Reflectance", mat, 0)
+		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic, touched)
+		setProp(obj, "Reflectance", mat, 0, touched)
 
 		local hide = eff("hide") and allowed and not obj.CanCollide and not isInCharacter(obj)
-		setProp(obj, "Transparency", hide, 1)
+		setProp(obj, "Transparency", hide, 1, touched)
 
 		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
 		-- memutus langkah lain
 		if cls == "MeshPart" then
-			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance)
+			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance, touched)
 		end
 	end
 end
@@ -270,6 +305,7 @@ local connection = nil
 local budget = CONFIG.FrameBudgetMs / 1000
 local batchCount = 0
 local errorCount = 0
+local warnedCount = 0
 
 local setStatus = function(_) end -- diisi saat UI dibuat
 
@@ -282,10 +318,14 @@ local function step()
 		head += 1
 		if obj and processed[obj] ~= version and isRelevant(obj) then
 			processed[obj] = version
-			local success = pcall(sync, obj)
+			local success, err = pcall(sync, obj)
 			batchCount += 1
 			if not success then
 				errorCount += 1
+				if warnedCount < 5 then
+					warnedCount += 1
+					warn("[MobileOptimizer] gagal memproses " .. obj:GetFullName() .. ": " .. tostring(err))
+				end
 			end
 		end
 		n += 1
@@ -297,7 +337,12 @@ local function step()
 	-- Antrean kosong: reset dan matikan koneksi sampai ada pekerjaan baru
 	queue, head, tail = {}, 1, 0
 	if CONFIG.DebugPrint and batchCount > 0 then
-		print(("[MobileOptimizer v1.2.3] %d objek diproses, %d gagal"):format(batchCount, errorCount))
+		print(("[MobileOptimizer v%s] %d objek diproses, %d gagal"):format(VERSION, batchCount, errorCount))
+	end
+	if errorCount > 0 then
+		setStatus(("Selesai, %d error (lihat Output)"):format(errorCount))
+	else
+		setStatus(("Selesai (%d objek)"):format(batchCount))
 	end
 	batchCount = 0
 	errorCount = 0
@@ -305,7 +350,6 @@ local function step()
 		connection:Disconnect()
 		connection = nil
 	end
-	setStatus("Selesai")
 end
 
 local function ensureRunning()
@@ -376,6 +420,13 @@ end
 local function buildUI()
 	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
+	local oldGui = playerGui:FindFirstChild("MobileOptimizerUI")
+	if oldGui then
+		warn("[MobileOptimizer] UI lama ditemukan: kemungkinan ada script MobileOptimizer lain "
+			.. "(versi lama) yang masih aktif. Hapus script yang lama.")
+		oldGui:Destroy()
+	end
+
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "MobileOptimizerUI"
 	gui.ResetOnSpawn = false
@@ -435,7 +486,7 @@ local function buildUI()
 	status.Font = Enum.Font.Gotham
 	status.TextSize = 12
 	status.TextXAlignment = Enum.TextXAlignment.Left
-	status.Text = "Memproses..."
+	status.Text = "v" .. VERSION .. " · Memproses..."
 	status.Parent = panel
 	setStatus = function(text)
 		status.Text = text
