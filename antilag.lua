@@ -7,17 +7,22 @@ local Workspace = game:GetService("Workspace")
 local CollectionService = game:GetService("CollectionService")
 local StarterGui = game:GetService("StarterGui")
 local Stats = game:GetService("Stats")
+local TweenService = game:GetService("TweenService")
 
 -- ===== PENGATURAN (ubah sesuai selera) =====
 local CONFIG = {
 	ForceOnAllDevices = false,  -- true = aktif juga di PC (untuk tes)
 	ShowUI = true,              -- tampilkan tombol dan panel
-	ButtonImageId = 112357232258247, -- ID gambar (Image asset) untuk tombol buka
+	ButtonImageId = 112357232258247, -- ID gambar (Image asset) untuk tombol buka dan logo
 	QualityLevel = 1,           -- level grafis awal, 1 (paling ringan) sampai 10
 	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms)
 	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
 	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
 	AutoFpsThreshold = 25,      -- mode otomatis aktif jika FPS di bawah angka ini
+
+	-- Ikon opsional per fitur (ID gambar). Contoh: { shadows = 123456789 }
+	-- Kosong = baris fitur tampil tanpa ikon.
+	Icons = {},
 
 	-- Keadaan awal tiap fitur (bisa diubah lewat UI saat bermain)
 	Defaults = {
@@ -44,7 +49,7 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.3.6"
+local VERSION = "1.3.7"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
@@ -67,21 +72,21 @@ end
 local G_VISUAL, G_OBJECT, G_OTHER = "Grafis & cahaya", "Objek", "Lainnya"
 
 local FEATURES = {
-	{ key = "quality",   group = G_VISUAL, label = "Grafis rendah",         desc = "Turunkan level grafis Roblox",       objects = false },
-	{ key = "shadows",   group = G_VISUAL, label = "Shadow",                desc = "Matikan bayangan",                   objects = true },
-	{ key = "lighting",  group = G_VISUAL, label = "Lighting ringan",       desc = "Tanpa kabut dan pantulan",           objects = false },
-	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",         desc = "Air datar, tanpa rumput",            objects = false },
-	{ key = "post",      group = G_VISUAL, label = "Efek layar & atmosfer", desc = "Bloom, blur, awan, atmosfer",        objects = true },
-	{ key = "particles", group = G_OBJECT, label = "Particle & efek",       desc = "Particle, trail, beam, highlight",   objects = true },
-	{ key = "materials", group = G_OBJECT, label = "Material polos",        desc = "Tanpa pantulan material",            objects = true },
-	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",           desc = "Detail mesh diturunkan",             objects = true },
+	{ key = "quality",   group = G_VISUAL, label = "Grafis rendah",          desc = "Turunkan level grafis Roblox",       objects = false },
+	{ key = "shadows",   group = G_VISUAL, label = "Shadow",                 desc = "Matikan bayangan",                   objects = true },
+	{ key = "lighting",  group = G_VISUAL, label = "Lighting ringan",        desc = "Tanpa kabut dan pantulan",           objects = false },
+	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",          desc = "Air datar, tanpa rumput",            objects = false },
+	{ key = "post",      group = G_VISUAL, label = "Efek layar & atmosfer",  desc = "Bloom, blur, awan, atmosfer",        objects = true },
+	{ key = "particles", group = G_OBJECT, label = "Particle & efek",        desc = "Particle, trail, beam, highlight",   objects = true },
+	{ key = "materials", group = G_OBJECT, label = "Material polos",         desc = "Tanpa pantulan material",            objects = true },
+	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",            desc = "Detail mesh diturunkan",             objects = true },
 	{ key = "hide",      group = G_OBJECT, label = "Part tembus transparan", desc = "Part tanpa tabrakan disembunyikan",  objects = true },
-	{ key = "decals",    group = G_OBJECT, label = "Decal & texture",       desc = "Sembunyikan decal dan texture",      objects = true },
-	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",        desc = "Label 3D jauh tidak digambar",       objects = true },
-	{ key = "nametag",   group = G_OBJECT, label = "Nama & bar HP",         desc = "Sembunyikan nama di atas kepala",    objects = true },
-	{ key = "coregui",   group = G_OTHER,  label = "Chat & player list",    desc = "Matikan chat dan daftar pemain",     objects = false },
-	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",           desc = "Hapus tekstur PBR (permanen)",       objects = true, warn = true },
-	{ key = "auto",      group = G_OTHER,  label = "Mode otomatis",         desc = "Pakai preset Hemat jika FPS rendah", objects = false },
+	{ key = "decals",    group = G_OBJECT, label = "Decal & texture",        desc = "Sembunyikan decal dan texture",      objects = true },
+	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",         desc = "Label 3D jauh tidak digambar",       objects = true },
+	{ key = "nametag",   group = G_OBJECT, label = "Nama & bar HP",          desc = "Sembunyikan nama di atas kepala",    objects = true },
+	{ key = "coregui",   group = G_OTHER,  label = "Chat & player list",     desc = "Matikan chat dan daftar pemain",     objects = false },
+	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",            desc = "Hapus tekstur PBR (permanen)",       objects = true, warn = true },
+	{ key = "auto",      group = G_OTHER,  label = "Mode otomatis",          desc = "Preset Hemat jika FPS rendah",       objects = false },
 }
 
 local PRESETS = {
@@ -208,7 +213,7 @@ local function applyCoreGui()
 end
 
 -- Mode otomatis: pantau FPS, pindah ke preset Hemat sekali jika terus rendah
-local applyPreset -- diisi di bagian UI
+local applyPreset -- diisi di bagian aksi UI
 local autoConn = nil
 
 local function stopAuto()
@@ -556,11 +561,12 @@ local function onAdded(obj)
 end
 
 -- ---------- Aksi UI (dipakai tombol) ----------
-local rows = {} -- tiap elemen: { refresh = function }
+local rows = {} -- tiap elemen: { refresh = function(animate) }
 
-local function refreshUI()
+-- skipAnim = true untuk pembaruan awal tanpa animasi
+local function refreshUI(skipAnim)
 	for _, r in ipairs(rows) do
-		r.refresh()
+		r.refresh(not skipAnim)
 	end
 end
 
@@ -599,6 +605,28 @@ applyPreset = function(preset)
 	applyGlobal()
 	refreshUI()
 	scheduleRescan()
+end
+
+local function presetMatches(preset)
+	if not active or qualityLevel ~= preset.level then
+		return false
+	end
+	for key, value in pairs(preset.flags) do
+		if flags[key] ~= value then
+			return false
+		end
+	end
+	return true
+end
+
+local function countEnabled()
+	local n = 0
+	for _, f in ipairs(FEATURES) do
+		if flags[f.key] then
+			n += 1
+		end
+	end
+	return n
 end
 
 -- ---------- Bantuan statistik ----------
@@ -665,20 +693,30 @@ local function deviceText()
 	return table.concat(parts, " + ")
 end
 
--- ---------- UI ----------
+-- ---------- Tema UI ----------
 local C = {
-	panel = Color3.fromRGB(20, 22, 28),
-	card = Color3.fromRGB(34, 37, 46),
-	cardHi = Color3.fromRGB(52, 57, 70),
-	text = Color3.fromRGB(240, 242, 248),
-	sub = Color3.fromRGB(150, 156, 172),
-	accent = Color3.fromRGB(64, 140, 255),
-	on = Color3.fromRGB(48, 184, 112),
-	off = Color3.fromRGB(84, 88, 100),
-	warn = Color3.fromRGB(255, 190, 70),
-	bad = Color3.fromRGB(240, 90, 90),
-	stroke = Color3.fromRGB(60, 64, 78),
+	bg = Color3.fromHex("#101521"),       -- Midnight Navy
+	panel = Color3.fromHex("#171F2D"),    -- Deep Navy
+	card = Color3.fromHex("#202B3B"),
+	accent = Color3.fromHex("#438BFF"),   -- Electric Blue
+	on = Color3.fromHex("#35C98A"),       -- Emerald
+	warn = Color3.fromHex("#FFB84D"),     -- Amber
+	text = Color3.fromHex("#F4F6FA"),
+	sub = Color3.fromHex("#9BA9BB"),
+	-- Turunan dari palet (garis tipis, tombol sekunder, saklar mati) dan
+	-- satu warna bahaya untuk FPS rendah / error
+	line = Color3.fromHex("#2B384B"),
+	soft = Color3.fromHex("#2B384B"),
+	track = Color3.fromHex("#3A475B"),
+	bad = Color3.fromHex("#F06262"),
 }
+
+local TWEEN_UI = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local TWEEN_PRESS = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local function tween(inst, info, props)
+	TweenService:Create(inst, info, props):Play()
+end
 
 local function new(class, props, parent)
 	local inst = Instance.new(class)
@@ -691,6 +729,80 @@ end
 
 local function round(parent, radius)
 	return new("UICorner", { CornerRadius = UDim.new(0, radius) }, parent)
+end
+
+-- Border tipis (bukan garis mencolok)
+local function thinBorder(parent, color, transparency)
+	return new("UIStroke", {
+		Color = color or C.line,
+		Thickness = 1,
+		Transparency = transparency or 0.3,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, parent)
+end
+
+-- Efek tekan halus: lapisan putih tipis yang memudar masuk/keluar
+local function addPress(btn, radius)
+	local overlay = new("Frame", {
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 10,
+	}, btn)
+	round(overlay, radius)
+	btn.InputBegan:Connect(function(input)
+		local inputType = input.UserInputType
+		if inputType ~= Enum.UserInputType.Touch and inputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		tween(overlay, TWEEN_PRESS, { BackgroundTransparency = 0.9 })
+		local conn
+		conn = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				conn:Disconnect()
+				tween(overlay, TWEEN_UI, { BackgroundTransparency = 1 })
+			end
+		end)
+	end)
+end
+
+-- Saklar modern. Mengembalikan fungsi setState(on, animate, dim)
+local function makeSwitch(parent)
+	local pill = new("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -14, 0.5, 0),
+		Size = UDim2.fromOffset(46, 26),
+		BackgroundColor3 = C.track,
+		BorderSizePixel = 0,
+	}, parent)
+	round(pill, 13)
+	local knob = new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+	}, pill)
+	round(knob, 10)
+
+	local last = nil
+	return function(on, animate, dim)
+		local color = on and C.on or C.track
+		local pos = on and UDim2.new(1, -23, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+		if last ~= on then
+			if animate and last ~= nil then
+				tween(pill, TWEEN_UI, { BackgroundColor3 = color })
+				tween(knob, TWEEN_UI, { Position = pos })
+			else
+				pill.BackgroundColor3 = color
+				knob.Position = pos
+			end
+			last = on
+		end
+		pill.BackgroundTransparency = dim and 0.5 or 0
+		knob.BackgroundTransparency = dim and 0.3 or 0
+	end
 end
 
 local function buildUI()
@@ -710,52 +822,93 @@ local function buildUI()
 		IgnoreGuiInset = true,
 	})
 
+	local imageUrl = "rbxassetid://" .. tostring(CONFIG.ButtonImageId)
+
 	-- ===== Tombol buka (gambar, bisa digeser) =====
 	local openBtn = new("ImageButton", {
 		Name = "OpenButton",
 		Size = UDim2.fromOffset(48, 48),
 		Position = UDim2.new(0, 12, 0.5, -24),
-		BackgroundColor3 = C.panel,
-		BackgroundTransparency = 0.3,
-		Image = "rbxassetid://" .. tostring(CONFIG.ButtonImageId),
+		BackgroundColor3 = C.bg,
+		BackgroundTransparency = 0.2,
+		Image = imageUrl,
 		ScaleType = Enum.ScaleType.Fit,
 		AutoButtonColor = false,
 	}, gui)
-	round(openBtn, 12)
-	local fallbackLabel = new("TextLabel", {
+	round(openBtn, 14)
+	local openFallback = new("TextLabel", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		Font = Enum.Font.GothamBold,
-		TextSize = 13,
+		TextSize = 14,
 		TextColor3 = C.text,
 		Text = "OPT",
 	}, openBtn)
+	local openDot = new("Frame", {
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -1, 1, -1),
+		Size = UDim2.fromOffset(12, 12),
+		BackgroundColor3 = C.on,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, openBtn)
+	round(openDot, 6)
+	new("UIStroke", { Color = C.bg, Thickness = 2 }, openDot)
 
-	local function updateImageState()
+	local function updateOpenImage()
 		local loaded = openBtn.IsLoaded
-		fallbackLabel.Visible = not loaded
-		openBtn.BackgroundTransparency = loaded and 1 or 0.3
+		openFallback.Visible = not loaded
+		openBtn.BackgroundTransparency = loaded and 1 or 0.2
 	end
-	openBtn:GetPropertyChangedSignal("IsLoaded"):Connect(updateImageState)
-	updateImageState()
+	openBtn:GetPropertyChangedSignal("IsLoaded"):Connect(updateOpenImage)
+	updateOpenImage()
 
-	-- ===== Panel =====
+	-- ===== Jendela panel =====
 	local panel = new("Frame", {
 		Name = "Panel",
 		Visible = false,
-		Size = UDim2.fromOffset(290, 340),
-		BackgroundColor3 = C.panel,
-		BackgroundTransparency = 0.03,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(330, 360),
+		BackgroundColor3 = C.bg,
 		ClipsDescendants = true,
 	}, gui)
-	round(panel, 14)
-	new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.3 }, panel)
+	round(panel, 16)
+	thinBorder(panel, C.line, 0.1)
+	local panelScale = new("UIScale", { Scale = 1 }, panel)
 
-	-- Header
+	-- ===== Header: logo, judul, versi, tutup =====
+	local logo = new("Frame", {
+		Position = UDim2.new(0, 14, 0, 6),
+		Size = UDim2.fromOffset(32, 32),
+		BackgroundColor3 = C.accent,
+	}, panel)
+	round(logo, 9)
+	local logoLetter = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 16,
+		TextColor3 = Color3.new(1, 1, 1),
+		Text = "M",
+	}, logo)
+	local logoImage = new("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Image = imageUrl,
+		ScaleType = Enum.ScaleType.Fit,
+	}, logo)
+	local function updateLogo()
+		local loaded = logoImage.IsLoaded
+		logoLetter.Visible = not loaded
+		logo.BackgroundTransparency = loaded and 1 or 0
+	end
+	logoImage:GetPropertyChangedSignal("IsLoaded"):Connect(updateLogo)
+	updateLogo()
+
 	new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 12, 0, 6),
-		Size = UDim2.new(1, -56, 0, 18),
+		Position = UDim2.new(0, 56, 0, 5),
+		Size = UDim2.new(1, -108, 0, 20),
 		Font = Enum.Font.GothamBold,
 		TextSize = 15,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -764,44 +917,148 @@ local function buildUI()
 	}, panel)
 	local subtitle = new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 12, 0, 24),
-		Size = UDim2.new(1, -56, 0, 14),
+		Position = UDim2.new(0, 56, 0, 24),
+		Size = UDim2.new(1, -108, 0, 16),
 		Font = Enum.Font.Gotham,
-		TextSize = 11,
+		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextColor3 = C.sub,
 		Text = "v" .. VERSION,
 	}, panel)
 	local closeBtn = new("TextButton", {
-		Position = UDim2.new(1, -36, 0, 6),
-		Size = UDim2.fromOffset(28, 28),
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 6),
+		Size = UDim2.fromOffset(32, 32),
 		BackgroundColor3 = C.card,
+		AutoButtonColor = false,
 		TextColor3 = C.text,
 		Font = Enum.Font.GothamBold,
-		TextSize = 18,
+		TextSize = 20,
 		Text = "×",
 	}, panel)
-	round(closeBtn, 8)
+	round(closeBtn, 10)
+	thinBorder(closeBtn)
+	addPress(closeBtn, 10)
 
-	-- Tab
+	-- ===== Kartu status: Optimizer aktif / nonaktif =====
+	local statusCard = new("TextButton", {
+		Position = UDim2.new(0, 12, 0, 46),
+		Size = UDim2.new(1, -24, 0, 48),
+		BackgroundColor3 = C.card,
+		AutoButtonColor = false,
+		Text = "",
+	}, panel)
+	round(statusCard, 12)
+	thinBorder(statusCard)
+	local statusDot = new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 14, 0.5, 0),
+		Size = UDim2.fromOffset(10, 10),
+		BackgroundColor3 = C.on,
+		BorderSizePixel = 0,
+	}, statusCard)
+	round(statusDot, 5)
+	local statusTitle = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 34, 0, 7),
+		Size = UDim2.new(1, -100, 0, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "Optimizer aktif",
+	}, statusCard)
+	local statusSub = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 34, 0, 25),
+		Size = UDim2.new(1, -100, 0, 16),
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextColor3 = C.sub,
+		Text = "",
+	}, statusCard)
+	local statusSwitch = makeSwitch(statusCard)
+	statusCard.Activated:Connect(function()
+		onToggle(nil)
+	end)
+	addPress(statusCard, 12)
+
+	local lastActive = nil
+	rows[#rows + 1] = {
+		refresh = function(animate)
+			statusSwitch(active, animate, false)
+			local dotColor = active and C.on or C.sub
+			if animate and lastActive ~= nil and lastActive ~= active then
+				tween(statusDot, TWEEN_UI, { BackgroundColor3 = dotColor })
+				tween(openDot, TWEEN_UI, { BackgroundColor3 = dotColor })
+			else
+				statusDot.BackgroundColor3 = dotColor
+				openDot.BackgroundColor3 = dotColor
+			end
+			lastActive = active
+			statusTitle.Text = active and "Optimizer aktif" or "Optimizer nonaktif"
+			statusSub.Text = active and (countEnabled() .. " fitur menyala")
+				or "Semua pengaturan dikembalikan"
+		end,
+	}
+
+	-- ===== Navigasi dengan indikator aktif =====
+	local TAB_KEYS = { "features", "stats", "info" }
+	local TAB_NAMES = { features = "Fitur", stats = "Statistik", info = "Info" }
+
 	local tabBar = new("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 8, 0, 44),
-		Size = UDim2.new(1, -16, 0, 28),
+		Position = UDim2.new(0, 12, 0, 100),
+		Size = UDim2.new(1, -24, 0, 34),
 	}, panel)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
+	new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = C.line,
+		BorderSizePixel = 0,
 	}, tabBar)
+	local indicator = new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 14, 1, 0),
+		Size = UDim2.new(1 / 3, -28, 0, 3),
+		BackgroundColor3 = C.accent,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, tabBar)
+	round(indicator, 2)
 
+	local tabButtons = {}
+	for i, key in ipairs(TAB_KEYS) do
+		tabButtons[key] = new("TextButton", {
+			Position = UDim2.new((i - 1) / 3, 0, 0, 0),
+			Size = UDim2.new(1 / 3, 0, 1, -3),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextSize = 14,
+			TextColor3 = C.sub,
+			Text = TAB_NAMES[key],
+		}, tabBar)
+	end
+
+	-- ===== Area konten =====
+	local content = new("Frame", {
+		Position = UDim2.new(0, 10, 0, 138),
+		Size = UDim2.new(1, -20, 1, -168),
+		BackgroundColor3 = C.panel,
+	}, panel)
+	round(content, 14)
+	thinBorder(content, C.line, 0.5)
 	local pageHolder = new("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 8, 0, 78),
-		Size = UDim2.new(1, -16, 1, -106),
-	}, panel)
+		Position = UDim2.new(0, 8, 0, 8),
+		Size = UDim2.new(1, -16, 1, -16),
+	}, content)
 
-	local pages, tabButtons = {}, {}
+	local pages = {}
 	local currentTab = "features"
 
 	local function makePage(name)
@@ -813,9 +1070,11 @@ local function buildUI()
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.track,
 			Visible = false,
 		}, pageHolder)
-		new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+		new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+		new("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8) }, page)
 		pages[name] = page
 		return page
 	end
@@ -824,43 +1083,43 @@ local function buildUI()
 	local statsPage = makePage("stats")
 	local infoPage = makePage("info")
 
-	local function showTab(name)
+	local function showTab(name, animate)
 		currentTab = name
 		for key, page in pairs(pages) do
 			page.Visible = (key == name)
 		end
-		for key, btn in pairs(tabButtons) do
+		for i, key in ipairs(TAB_KEYS) do
 			local selected = (key == name)
-			btn.BackgroundColor3 = selected and C.accent or C.card
-			btn.TextColor3 = selected and Color3.new(1, 1, 1) or C.sub
+			local color = selected and C.text or C.sub
+			if animate then
+				tween(tabButtons[key], TWEEN_UI, { TextColor3 = color })
+			else
+				tabButtons[key].TextColor3 = color
+			end
+			if selected then
+				local pos = UDim2.new((i - 1) / 3, 14, 1, 0)
+				if animate then
+					tween(indicator, TWEEN_UI, { Position = pos })
+				else
+					indicator.Position = pos
+				end
+			end
 		end
 	end
 
-	for i, info in ipairs({ { "features", "Fitur" }, { "stats", "Statistik" }, { "info", "Info" } }) do
-		local btn = new("TextButton", {
-			LayoutOrder = i,
-			Size = UDim2.new(1 / 3, -4, 1, 0),
-			BackgroundColor3 = C.card,
-			TextColor3 = C.sub,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 13,
-			Text = info[2],
-			AutoButtonColor = false,
-		}, tabBar)
-		round(btn, 8)
-		btn.Activated:Connect(function()
-			showTab(info[1])
+	for _, key in ipairs(TAB_KEYS) do
+		tabButtons[key].Activated:Connect(function()
+			showTab(key, true)
 		end)
-		tabButtons[info[1]] = btn
 	end
 
-	-- Footer (status pemrosesan)
+	-- ===== Footer: status pemrosesan =====
 	local status = new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 12, 1, -24),
-		Size = UDim2.new(1, -24, 0, 20),
+		Position = UDim2.new(0, 16, 1, -26),
+		Size = UDim2.new(1, -32, 0, 20),
 		Font = Enum.Font.Gotham,
-		TextSize = 11,
+		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextColor3 = C.sub,
 		Text = "Memproses...",
@@ -869,198 +1128,142 @@ local function buildUI()
 		status.Text = text
 	end
 
-	-- ===== Tab Fitur =====
+	-- =====================================================
+	-- Halaman Fitur
+	-- =====================================================
 	local order = 0
 	local function nextOrder()
 		order += 1
 		return order
 	end
 
-	local function makeToggleRow(title, desc, get, onClick, dependsOnMaster, warnColor)
-		local btn = new("TextButton", {
-			LayoutOrder = nextOrder(),
-			Size = UDim2.new(1, -6, 0, 46),
-			BackgroundColor3 = C.card,
-			AutoButtonColor = false,
-			Text = "",
-		}, featPage)
-		round(btn, 8)
-		local titleLabel = new("TextLabel", {
-			BackgroundTransparency = 1,
-			Position = UDim2.new(0, 10, 0, 6),
-			Size = UDim2.new(1, -64, 0, 18),
-			Font = Enum.Font.GothamMedium,
-			TextSize = 13,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextColor3 = C.text,
-			Text = title,
-		}, btn)
-		local descLabel = new("TextLabel", {
-			BackgroundTransparency = 1,
-			Position = UDim2.new(0, 10, 0, 24),
-			Size = UDim2.new(1, -64, 0, 16),
-			Font = Enum.Font.Gotham,
-			TextSize = 11,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextColor3 = warnColor and C.warn or C.sub,
-			Text = desc,
-		}, btn)
-		local pill = new("Frame", {
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -10, 0.5, 0),
-			Size = UDim2.fromOffset(40, 22),
-			BackgroundColor3 = C.off,
-		}, btn)
-		round(pill, 11)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 2, 0.5, 0),
-			Size = UDim2.fromOffset(18, 18),
-			BackgroundColor3 = Color3.new(1, 1, 1),
-		}, pill)
-		round(knob, 9)
-
-		btn.Activated:Connect(onClick)
-		rows[#rows + 1] = {
-			refresh = function()
-				local on = get()
-				pill.BackgroundColor3 = on and C.on or C.off
-				knob.Position = on and UDim2.new(1, -20, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)
-				local dim = dependsOnMaster and not active
-				local transparency = dim and 0.5 or 0
-				titleLabel.TextTransparency = transparency
-				descLabel.TextTransparency = transparency
-				pill.BackgroundTransparency = transparency
-			end,
-		}
-	end
-
-	local function sectionHeader(text)
-		local label = new("TextLabel", {
-			LayoutOrder = nextOrder(),
-			Size = UDim2.new(1, -6, 0, 20),
-			BackgroundTransparency = 1,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextColor3 = C.accent,
-			Text = string.upper(text),
-		}, featPage)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 4) }, label)
-	end
-
-	-- Saklar utama
-	makeToggleRow("Optimasi aktif", "Saklar utama semua fitur", function()
-		return active
-	end, function()
-		onToggle(nil)
-	end, false, false)
-
-	-- Preset
-	local presetCard = new("Frame", {
-		LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, -6, 0, 58),
-		BackgroundColor3 = C.card,
-	}, featPage)
-	round(presetCard, 8)
-	new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 6),
-		Size = UDim2.new(1, -20, 0, 14),
-		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = C.sub,
-		Text = "Preset",
-	}, presetCard)
+	-- Preset: tiga kartu
 	local presetRow = new("Frame", {
+		LayoutOrder = nextOrder(),
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 8, 0, 24),
-		Size = UDim2.new(1, -16, 0, 28),
-	}, presetCard)
+		Size = UDim2.new(1, 0, 0, 62),
+	}, featPage)
 	new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
+		Padding = UDim.new(0, 8),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, presetRow)
+
+	local presetCards = {}
 	for i, preset in ipairs(PRESETS) do
 		local b = new("TextButton", {
 			LayoutOrder = i,
-			Size = UDim2.new(1 / #PRESETS, -4, 1, 0),
-			BackgroundColor3 = C.cardHi,
-			TextColor3 = C.text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 13,
-			Text = preset.name,
+			Size = UDim2.new(1 / #PRESETS, -6, 1, 0),
+			BackgroundColor3 = C.card,
+			AutoButtonColor = false,
+			Text = "",
 		}, presetRow)
-		round(b, 6)
+		round(b, 12)
+		local stroke = thinBorder(b)
+		local nameLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 12, 0, 10),
+			Size = UDim2.new(1, -24, 0, 20),
+			Font = Enum.Font.GothamBold,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.text,
+			Text = preset.name,
+		}, b)
+		new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 12, 0, 32),
+			Size = UDim2.new(1, -24, 0, 16),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.sub,
+			Text = "Level " .. preset.level,
+		}, b)
 		b.Activated:Connect(function()
 			lastEvent = "Preset " .. preset.name .. " diterapkan"
 			applyPreset(preset)
 		end)
+		addPress(b, 12)
+		presetCards[i] = { stroke = stroke, name = nameLabel, preset = preset, last = nil }
 	end
+	rows[#rows + 1] = {
+		refresh = function(animate)
+			for _, pc in ipairs(presetCards) do
+				local match = presetMatches(pc.preset)
+				local strokeColor = match and C.accent or C.line
+				local strokeAlpha = match and 0 or 0.3
+				local nameColor = match and C.accent or C.text
+				if animate and pc.last ~= nil and pc.last ~= match then
+					tween(pc.stroke, TWEEN_UI, { Color = strokeColor, Transparency = strokeAlpha })
+					tween(pc.name, TWEEN_UI, { TextColor3 = nameColor })
+				else
+					pc.stroke.Color = strokeColor
+					pc.stroke.Transparency = strokeAlpha
+					pc.name.TextColor3 = nameColor
+				end
+				pc.last = match
+			end
+		end,
+	}
 
 	-- Pengatur level grafis
 	local stepCard = new("Frame", {
 		LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, -6, 0, 46),
+		Size = UDim2.new(1, 0, 0, 56),
 		BackgroundColor3 = C.card,
 	}, featPage)
-	round(stepCard, 8)
+	round(stepCard, 12)
+	thinBorder(stepCard)
 	local stepTitle = new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 6),
-		Size = UDim2.new(1, -120, 0, 18),
+		Position = UDim2.new(0, 14, 0, 9),
+		Size = UDim2.new(1, -140, 0, 18),
 		Font = Enum.Font.GothamMedium,
-		TextSize = 13,
+		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextColor3 = C.text,
 		Text = "Level grafis",
 	}, stepCard)
 	local stepDesc = new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 24),
-		Size = UDim2.new(1, -120, 0, 16),
+		Position = UDim2.new(0, 14, 0, 28),
+		Size = UDim2.new(1, -140, 0, 16),
 		Font = Enum.Font.Gotham,
-		TextSize = 11,
+		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextColor3 = C.sub,
 		Text = "1 = paling ringan",
 	}, stepCard)
-	local minusBtn = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -78, 0.5, 0),
-		Size = UDim2.fromOffset(28, 28),
-		BackgroundColor3 = C.cardHi,
-		TextColor3 = C.text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 18,
-		Text = "-",
-	}, stepCard)
-	round(minusBtn, 8)
+
+	local function stepButton(text, xOffset)
+		local b = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, xOffset, 0.5, 0),
+			Size = UDim2.fromOffset(32, 32),
+			BackgroundColor3 = C.soft,
+			AutoButtonColor = false,
+			TextColor3 = C.text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 18,
+			Text = text,
+		}, stepCard)
+		round(b, 10)
+		addPress(b, 10)
+		return b
+	end
+	local minusBtn = stepButton("-", -88)
+	local plusBtn = stepButton("+", -12)
 	local levelLabel = new("TextLabel", {
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -46, 0.5, 0),
-		Size = UDim2.fromOffset(28, 28),
+		Position = UDim2.new(1, -50, 0.5, 0),
+		Size = UDim2.fromOffset(34, 32),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
-		TextSize = 15,
+		TextSize = 16,
 		TextColor3 = C.text,
 		Text = tostring(qualityLevel),
 	}, stepCard)
-	local plusBtn = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -10, 0.5, 0),
-		Size = UDim2.fromOffset(28, 28),
-		BackgroundColor3 = C.cardHi,
-		TextColor3 = C.text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 18,
-		Text = "+",
-	}, stepCard)
-	round(plusBtn, 8)
 	minusBtn.Activated:Connect(function()
 		setQualityLevel(qualityLevel - 1)
 	end)
@@ -1070,88 +1273,291 @@ local function buildUI()
 	rows[#rows + 1] = {
 		refresh = function()
 			levelLabel.Text = tostring(qualityLevel)
-			local dim = not eff("quality")
-			local transparency = dim and 0.5 or 0
+			local transparency = eff("quality") and 0 or 0.5
 			stepTitle.TextTransparency = transparency
 			stepDesc.TextTransparency = transparency
 			levelLabel.TextTransparency = transparency
 		end,
 	}
 
-	-- Daftar fitur per kelompok
+	-- Kategori + baris fitur
+	local function sectionHeader(text)
+		local label = new("TextLabel", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Bottom,
+			TextColor3 = C.sub,
+			Text = string.upper(text),
+		}, featPage)
+		new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingBottom = UDim.new(0, 2) }, label)
+	end
+
+	local function makeToggleRow(feature)
+		local key = feature.key
+		local iconId = CONFIG.Icons[key]
+		local textX = iconId and 48 or 14
+
+		local btn = new("TextButton", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(1, 0, 0, 56),
+			BackgroundColor3 = C.card,
+			AutoButtonColor = false,
+			Text = "",
+		}, featPage)
+		round(btn, 12)
+		thinBorder(btn)
+
+		if iconId then
+			new("ImageLabel", {
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 14, 0.5, 0),
+				Size = UDim2.fromOffset(24, 24),
+				BackgroundTransparency = 1,
+				Image = "rbxassetid://" .. tostring(iconId),
+				ImageColor3 = C.accent,
+				ScaleType = Enum.ScaleType.Fit,
+			}, btn)
+		end
+
+		local titleLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, textX, 0, 9),
+			Size = UDim2.new(1, -(textX + 66), 0, 18),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = C.text,
+			Text = feature.label,
+		}, btn)
+		local descLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, textX, 0, 28),
+			Size = UDim2.new(1, -(textX + 66), 0, 16),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = feature.warn and C.warn or C.sub,
+			Text = feature.desc,
+		}, btn)
+		local setSwitch = makeSwitch(btn)
+
+		btn.Activated:Connect(function()
+			onToggle(key)
+		end)
+		addPress(btn, 12)
+
+		rows[#rows + 1] = {
+			refresh = function(animate)
+				local dim = not active
+				setSwitch(flags[key], animate, dim)
+				local transparency = dim and 0.5 or 0
+				titleLabel.TextTransparency = transparency
+				descLabel.TextTransparency = transparency
+			end,
+		}
+	end
+
 	local lastGroup = nil
 	for _, f in ipairs(FEATURES) do
 		if f.group ~= lastGroup then
 			lastGroup = f.group
 			sectionHeader(f.group)
 		end
-		local key = f.key
-		makeToggleRow(f.label, f.desc, function()
-			return flags[key]
-		end, function()
-			onToggle(key)
-		end, true, f.warn)
+		makeToggleRow(f)
 	end
 
-	-- ===== Tab Statistik =====
+	-- =====================================================
+	-- Halaman Statistik
+	-- =====================================================
 	local HISTORY = 30
 	local fpsHistory = {}
 	local statValues = {}
 
-	local graphCard = new("Frame", {
-		LayoutOrder = 1,
-		Size = UDim2.new(1, -6, 0, 78),
-		BackgroundColor3 = C.card,
-	}, statsPage)
-	round(graphCard, 8)
+	local function makeCard(parent, props)
+		props.BackgroundColor3 = props.BackgroundColor3 or C.card
+		local f = new("Frame", props, parent)
+		round(f, 12)
+		thinBorder(f)
+		return f
+	end
+
+	-- FPS besar
+	local fpsCard = makeCard(statsPage, { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 98) })
 	new("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 6),
-		Size = UDim2.new(1, -20, 0, 14),
+		Position = UDim2.new(0, 14, 0, 10),
+		Size = UDim2.new(0.5, 0, 0, 16),
 		Font = Enum.Font.GothamMedium,
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextColor3 = C.sub,
-		Text = "FPS (30 detik terakhir)",
+		Text = "FPS",
+	}, fpsCard)
+	statValues.fps = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 14, 0, 28),
+		Size = UDim2.new(0.5, 0, 0, 56),
+		Font = Enum.Font.GothamBold,
+		TextSize = 44,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "--",
+	}, fpsCard)
+	local fpsPill = new("Frame", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 14),
+		Size = UDim2.fromOffset(88, 28),
+		BackgroundColor3 = C.soft,
+	}, fpsCard)
+	round(fpsPill, 14)
+	local fpsPillText = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = C.sub,
+		Text = "Mengukur",
+	}, fpsPill)
+	local fpsHint = new("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 50),
+		Size = UDim2.new(0.5, -14, 0, 36),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextColor3 = C.sub,
+		Text = "",
+	}, fpsCard)
+
+	-- Grafik FPS (lebih luas, garis acuan 30 FPS)
+	local graphCard = makeCard(statsPage, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 140) })
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 14, 0, 10),
+		Size = UDim2.new(0.5, 0, 0, 16),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "Grafik FPS",
+	}, graphCard)
+	new("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 10),
+		Size = UDim2.new(0.5, 0, 0, 16),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextColor3 = C.sub,
+		Text = "30 detik terakhir",
 	}, graphCard)
 	local graph = new("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 24),
-		Size = UDim2.new(1, -20, 0, 46),
+		Position = UDim2.new(0, 14, 0, 34),
+		Size = UDim2.new(1, -28, 0, 92),
 	}, graphCard)
+	new("Frame", { -- garis acuan 30 FPS
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = C.track,
+		BorderSizePixel = 0,
+	}, graph)
+	new("TextLabel", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 0.5, -2),
+		Size = UDim2.fromOffset(40, 14),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "30",
+	}, graph)
 	local bars = {}
 	for i = 1, HISTORY do
 		bars[i] = new("Frame", {
 			AnchorPoint = Vector2.new(0, 1),
 			Position = UDim2.new((i - 1) / HISTORY, 0, 1, 0),
-			Size = UDim2.new(1 / HISTORY, -1, 0.02, 0),
-			BackgroundColor3 = C.off,
+			Size = UDim2.new(1 / HISTORY, -2, 0, 0),
+			BackgroundColor3 = C.track,
 			BorderSizePixel = 0,
 		}, graph)
+		round(bars[i], 2)
 	end
 
-	local listCard = new("Frame", {
-		LayoutOrder = 2,
-		Size = UDim2.new(1, -6, 0, 0),
+	-- Kartu kecil: ping, memori, instance, objek diproses
+	local grid = new("Frame", {
+		LayoutOrder = 3,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = C.card,
 	}, statsPage)
-	round(listCard, 8)
-	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, listCard)
-	new("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, listCard)
+	new("UIGridLayout", {
+		CellSize = UDim2.new(0.5, -4, 0, 64),
+		CellPadding = UDim2.fromOffset(8, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, grid)
 
-	local function statRow(rowOrder, key, title)
-		local row = new("Frame", {
-			LayoutOrder = rowOrder,
-			Size = UDim2.new(1, 0, 0, 22),
-			BackgroundTransparency = 1,
-		}, listCard)
+	local function smallCard(cardOrder, key, title)
+		local c = makeCard(grid, { LayoutOrder = cardOrder })
 		new("TextLabel", {
 			BackgroundTransparency = 1,
-			Position = UDim2.new(0, 10, 0, 0),
-			Size = UDim2.new(0.5, -10, 1, 0),
+			Position = UDim2.new(0, 14, 0, 10),
+			Size = UDim2.new(1, -28, 0, 16),
 			Font = Enum.Font.Gotham,
 			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.sub,
+			Text = title,
+		}, c)
+		statValues[key] = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 14, 0, 28),
+			Size = UDim2.new(1, -28, 0, 26),
+			Font = Enum.Font.GothamBold,
+			TextSize = 18,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.text,
+			Text = "-",
+		}, c)
+	end
+	smallCard(1, "ping", "Ping")
+	smallCard(2, "memory", "Memori")
+	smallCard(3, "instances", "Instance")
+	smallCard(4, "done", "Objek diproses")
+
+	-- Detail
+	local detailCard = makeCard(statsPage, {
+		LayoutOrder = 4,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, detailCard)
+	new("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, detailCard)
+
+	local function detailRow(rowOrder, key, title)
+		local row = new("Frame", {
+			LayoutOrder = rowOrder,
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundTransparency = 1,
+		}, detailCard)
+		new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 14, 0, 0),
+			Size = UDim2.new(0.5, -14, 1, 0),
+			Font = Enum.Font.Gotham,
+			TextSize = 13,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = C.sub,
 			Text = title,
@@ -1159,108 +1565,139 @@ local function buildUI()
 		statValues[key] = new("TextLabel", {
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -10, 0, 0),
-			Size = UDim2.new(0.5, -10, 1, 0),
+			Position = UDim2.new(1, -14, 0, 0),
+			Size = UDim2.new(0.5, -14, 1, 0),
 			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
+			TextSize = 13,
 			TextXAlignment = Enum.TextXAlignment.Right,
 			TextColor3 = C.text,
 			Text = "-",
 		}, row)
 	end
-
-	statRow(1, "fps", "FPS")
-	statRow(2, "ping", "Ping")
-	statRow(3, "memory", "Memori")
-	statRow(4, "instances", "Jumlah Instance")
-	statRow(5, "quality", "Level grafis aktif")
-	statRow(6, "done", "Objek diproses")
-	statRow(7, "errors", "Error")
-	statRow(8, "device", "Input perangkat")
-	statRow(9, "screen", "Ukuran layar")
+	detailRow(1, "quality", "Level grafis aktif")
+	detailRow(2, "errors", "Error")
+	detailRow(3, "device", "Input perangkat")
+	detailRow(4, "screen", "Ukuran layar")
 	statValues.device.Text = deviceText()
 
-	local eventCard = new("Frame", {
-		LayoutOrder = 3,
-		Size = UDim2.new(1, -6, 0, 0),
+	local eventCard = makeCard(statsPage, {
+		LayoutOrder = 5,
+		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = C.card,
-	}, statsPage)
-	round(eventCard, 8)
+	})
 	new("UIPadding", {
-		PaddingTop = UDim.new(0, 8),
-		PaddingBottom = UDim.new(0, 8),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
+		PaddingTop = UDim.new(0, 12),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 14),
+	}, eventCard)
+	new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, eventCard)
+	new("TextLabel", {
+		LayoutOrder = 1,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "Peristiwa terakhir",
 	}, eventCard)
 	local eventLabel = new("TextLabel", {
+		LayoutOrder = 2,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		TextSize = 12,
+		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		TextColor3 = C.sub,
-		Text = "",
+		Text = "-",
 	}, eventCard)
 
 	local function updateStats(fps, ping)
 		-- Grafik
 		local count = #fpsHistory
 		for i = 1, HISTORY do
-			local idx = i - (HISTORY - count)
-			local value = fpsHistory[idx] or 0
+			local value = fpsHistory[i - (HISTORY - count)] or 0
 			local bar = bars[i]
-			bar.Size = UDim2.new(1 / HISTORY, -1, math.clamp(value / 60, 0.02, 1), 0)
-			bar.BackgroundColor3 = value >= 45 and C.on or (value >= 30 and C.warn or (value > 0 and C.bad or C.off))
+			bar.Size = UDim2.new(1 / HISTORY, -2, math.clamp(value / 60, 0, 1), 0)
+			if value >= 45 then
+				bar.BackgroundColor3 = C.on
+			elseif value >= 30 then
+				bar.BackgroundColor3 = C.warn
+			elseif value > 0 then
+				bar.BackgroundColor3 = C.bad
+			else
+				bar.BackgroundColor3 = C.track
+			end
 		end
 
-		local fpsRounded = math.floor(fps + 0.5)
-		statValues.fps.Text = tostring(fpsRounded)
-		statValues.fps.TextColor3 = fps >= 45 and C.on or (fps >= 30 and C.warn or C.bad)
+		-- FPS besar dan label kondisi
+		local color, label = C.bad, "Berat"
+		if fps >= 45 then
+			color, label = C.on, "Lancar"
+		elseif fps >= 30 then
+			color, label = C.warn, "Cukup"
+		end
+		statValues.fps.Text = tostring(math.floor(fps + 0.5))
+		statValues.fps.TextColor3 = color
+		fpsPillText.Text = label
+		fpsPillText.TextColor3 = color
+
+		if fps < 30 then
+			fpsHint.Text = "HP berat: turunkan level grafis"
+		elseif ping and ping > 200 then
+			fpsHint.Text = "Ping tinggi: cek koneksi"
+		else
+			fpsHint.Text = ""
+		end
+
+		-- Kartu kecil
 		statValues.ping.Text = ping and (math.floor(ping + 0.5) .. " ms") or "-"
 		statValues.ping.TextColor3 = (ping and ping > 200) and C.bad or C.text
-
 		local mem = readMemoryMb()
 		statValues.memory.Text = mem and (math.floor(mem + 0.5) .. " MB") or "-"
 		local inst = readInstanceCount()
 		statValues.instances.Text = inst and fmtInt(inst) or "-"
+		statValues.done.Text = fmtInt(totalProcessed)
 
+		-- Detail
 		local okQ, q = pcall(function()
 			return settings().Rendering.QualityLevel
 		end)
 		statValues.quality.Text = (okQ and typeof(q) == "EnumItem") and q.Name or "-"
-		statValues.done.Text = fmtInt(totalProcessed)
 		statValues.errors.Text = tostring(totalErrors)
 		statValues.errors.TextColor3 = totalErrors > 0 and C.bad or C.text
 		statValues.screen.Text = ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y)
-		eventLabel.Text = "Peristiwa terakhir: " .. lastEvent
+		eventLabel.Text = lastEvent
 	end
 
-	-- ===== Tab Info =====
-	local function infoCard(infoOrder, title, body)
-		local card = new("Frame", {
+	-- =====================================================
+	-- Halaman Info
+	-- =====================================================
+	local infoOrder = 0
+	local function infoCard(title, body)
+		infoOrder += 1
+		local card = makeCard(infoPage, {
 			LayoutOrder = infoOrder,
-			Size = UDim2.new(1, -6, 0, 0),
+			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundColor3 = C.card,
-		}, infoPage)
-		round(card, 8)
+		})
 		new("UIPadding", {
-			PaddingTop = UDim.new(0, 8),
-			PaddingBottom = UDim.new(0, 8),
-			PaddingLeft = UDim.new(0, 10),
-			PaddingRight = UDim.new(0, 10),
+			PaddingTop = UDim.new(0, 12),
+			PaddingBottom = UDim.new(0, 12),
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 14),
 		}, card)
 		new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, card)
 		new("TextLabel", {
 			LayoutOrder = 1,
 			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 16),
+			Size = UDim2.new(1, 0, 0, 18),
 			Font = Enum.Font.GothamBold,
-			TextSize = 13,
+			TextSize = 14,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = C.text,
 			Text = title,
@@ -1272,7 +1709,7 @@ local function buildUI()
 			AutomaticSize = Enum.AutomaticSize.Y,
 			TextWrapped = true,
 			Font = Enum.Font.Gotham,
-			TextSize = 12,
+			TextSize = 13,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Top,
 			TextColor3 = C.sub,
@@ -1280,29 +1717,113 @@ local function buildUI()
 		}, card)
 	end
 
-	infoCard(1, "Tentang", "MobileOptimizer v" .. VERSION .. " menurunkan beban rendering di HP dengan "
-		.. "mengubah tampilan di sisi kamu saja. Pemain lain dan server tidak terpengaruh.")
-	infoCard(2, "Cara pakai", "Ketuk baris untuk menyalakan atau mematikan fitur. Mematikan fitur "
+	-- Kartu versi
+	infoOrder += 1
+	local heroCard = makeCard(infoPage, {
+		LayoutOrder = infoOrder,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 14),
+		PaddingBottom = UDim.new(0, 14),
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 14),
+	}, heroCard)
+	new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, heroCard)
+	local heroTop = new("Frame", {
+		LayoutOrder = 1,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 44),
+	}, heroCard)
+	local heroLogo = new("Frame", {
+		Size = UDim2.fromOffset(44, 44),
+		BackgroundColor3 = C.accent,
+	}, heroTop)
+	round(heroLogo, 12)
+	local heroLetter = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 20,
+		TextColor3 = Color3.new(1, 1, 1),
+		Text = "M",
+	}, heroLogo)
+	local heroImage = new("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Image = imageUrl,
+		ScaleType = Enum.ScaleType.Fit,
+	}, heroLogo)
+	local function updateHeroLogo()
+		local loaded = heroImage.IsLoaded
+		heroLetter.Visible = not loaded
+		heroLogo.BackgroundTransparency = loaded and 1 or 0
+	end
+	heroImage:GetPropertyChangedSignal("IsLoaded"):Connect(updateHeroLogo)
+	updateHeroLogo()
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 56, 0, 3),
+		Size = UDim2.new(1, -56, 0, 20),
+		Font = Enum.Font.GothamBold,
+		TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "Mobile Optimizer",
+	}, heroTop)
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 56, 0, 24),
+		Size = UDim2.new(1, -56, 0, 16),
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.accent,
+		Text = "Versi " .. VERSION,
+	}, heroTop)
+	new("TextLabel", {
+		LayoutOrder = 2,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextColor3 = C.sub,
+		Text = "Menurunkan beban rendering di HP dengan mengubah tampilan di sisi kamu saja. "
+			.. "Pemain lain dan server tidak terpengaruh.",
+	}, heroCard)
+
+	infoCard("Cara pakai", "Ketuk kartu untuk menyalakan atau mematikan fitur. Mematikan fitur "
 		.. "mengembalikan nilai aslinya. Tombol bulat bisa digeser ke mana saja, ketuk sekali untuk "
 		.. "membuka atau menutup panel.")
-	infoCard(3, "Preset", "Hemat: semua pengurangan aktif, grafis level 1. "
+	infoCard("Preset", "Hemat: semua pengurangan aktif, grafis level 1. "
 		.. "Seimbang: visual lebih bagus, tetap ringan, grafis level 3. "
 		.. "Cantik: hampir semua pengurangan mati, grafis level 8. "
-		.. "Preset tidak pernah mengaktifkan penghapusan tekstur PBR.")
-	infoCard(4, "Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
+		.. "Preset yang sedang berlaku diberi garis biru. Preset tidak pernah mengaktifkan "
+		.. "penghapusan tekstur PBR.")
+	infoCard("Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
 		.. "FPS normal tapi ping di atas 200 ms berarti koneksi bermasalah. "
 		.. "Lihat grafik dan angkanya di tab Statistik.")
-	infoCard(5, "Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
+	infoCard("Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
 		.. "atau isi ExcludeNames di bagian CONFIG pada script.")
-	infoCard(6, "Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
+	infoCard("Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
 		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik.")
+	infoCard("Baru di v" .. VERSION, "Tampilan baru dengan palet navy dan biru, kartu status, preset "
+		.. "berupa kartu, saklar modern, statistik dengan FPS besar dan grafik lebih luas, serta "
+		.. "animasi halus.")
 
-	-- ===== Posisi panel, meter, buka/tutup =====
+	-- =====================================================
+	-- Posisi panel, meter, buka/tutup
+	-- =====================================================
 	local function placePanel()
 		local screen = gui.AbsoluteSize
-		local pw = math.min(290, screen.X - 16)
-		local ph = math.min(400, screen.Y - 16)
+		local pw = math.min(330, screen.X - 16)
+		local ph = math.min(440, screen.Y - 16)
 		panel.Size = UDim2.fromOffset(pw, ph)
 		local bx, by = openBtn.AbsolutePosition.X, openBtn.AbsolutePosition.Y
 		local bw, bh = openBtn.AbsoluteSize.X, openBtn.AbsoluteSize.Y
@@ -1312,7 +1833,7 @@ local function buildUI()
 		end
 		x = math.clamp(x, 8, math.max(8, screen.X - pw - 8))
 		local y = math.clamp(by + bh / 2 - ph / 2, 8, math.max(8, screen.Y - ph - 8))
-		panel.Position = UDim2.fromOffset(x, y)
+		panel.Position = UDim2.fromOffset(x + pw / 2, y + ph / 2) -- AnchorPoint di tengah
 	end
 
 	-- Meter FPS dan ping: hanya berjalan saat panel terbuka
@@ -1337,17 +1858,10 @@ local function buildUI()
 				table.remove(fpsHistory, 1)
 			end
 
-			local hint = ""
-			if fps < 30 then
-				hint = " · HP berat"
-			elseif ping and ping > 200 then
-				hint = " · koneksi"
-			end
-			subtitle.Text = ("v%s · FPS %d · %s%s"):format(
+			subtitle.Text = ("v%s · FPS %d · %s"):format(
 				VERSION,
 				math.floor(fps + 0.5),
-				ping and (math.floor(ping + 0.5) .. " ms") or "- ms",
-				hint
+				ping and (math.floor(ping + 0.5) .. " ms") or "- ms"
 			)
 
 			if currentTab == "stats" then
@@ -1365,7 +1879,9 @@ local function buildUI()
 	local function setPanelVisible(visible)
 		if visible then
 			placePanel()
+			panelScale.Scale = 0.94
 			panel.Visible = true
+			tween(panelScale, TWEEN_UI, { Scale = 1 })
 			startMeter()
 		else
 			panel.Visible = false
@@ -1444,8 +1960,8 @@ local function buildUI()
 		setPanelVisible(not panel.Visible)
 	end)
 
-	showTab("features")
-	refreshUI()
+	showTab("features", false)
+	refreshUI(true)
 	gui.Parent = playerGui
 end
 
