@@ -10,16 +10,18 @@ local Stats = game:GetService("Stats")
 
 -- ===== PENGATURAN (ubah sesuai selera) =====
 local CONFIG = {
-	ForceOnAllDevices = false, -- true = aktif juga di PC (untuk tes)
-	ShowUI = true,             -- tampilkan tombol OPT dan panel saklar
-	QualityLevel = 1,          -- 1 (paling ringan) sampai 21
-	FrameBudgetMs = 2,         -- waktu maksimal per frame untuk memproses (ms)
-	DebugPrint = false,        -- cetak jumlah objek yang diproses ke Output
+	ForceOnAllDevices = false,  -- true = aktif juga di PC (untuk tes)
+	ShowUI = true,              -- tampilkan tombol dan panel
+	ButtonImageId = 112357232258247, -- ID gambar (Image asset) untuk tombol buka
+	QualityLevel = 1,           -- level grafis awal, 1 (paling ringan) sampai 10
+	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms)
+	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
 	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
+	AutoFpsThreshold = 25,      -- mode otomatis aktif jika FPS di bawah angka ini
 
 	-- Keadaan awal tiap fitur (bisa diubah lewat UI saat bermain)
 	Defaults = {
-		quality = true,   -- grafis ke level terendah
+		quality = true,   -- grafis ke level yang dipilih
 		shadows = true,   -- matikan shadow
 		lighting = true,  -- matikan fog dan pantulan lingkungan
 		terrain = true,   -- air dan dekorasi terrain disederhanakan
@@ -28,20 +30,21 @@ local CONFIG = {
 		materials = true, -- part jadi SmoothPlastic, tanpa reflectance
 		mesh = true,      -- RenderFidelity = Performance
 		hide = true,      -- part tembus (CanCollide=false) jadi transparan
+		decals = false,   -- decal dan texture disembunyikan
 		ui3d = true,      -- BillboardGui jauh tidak digambar
-		coregui = false,  -- matikan chat dan player list bawaan (default mati)
+		nametag = false,  -- nama dan bar HP karakter disembunyikan
+		coregui = false,  -- matikan chat dan player list bawaan
+		pbr = false,      -- hapus tekstur PBR (PERMANEN sampai masuk ulang)
+		auto = false,     -- pindah ke preset Hemat jika FPS rendah terus
 	},
-
-	-- PERMANEN: menghapus SurfaceAppearance tidak bisa dikembalikan lewat UI
-	RemoveSurfaceAppearance = false,
 
 	-- Pengecualian
 	ExcludeTag = "NoOptimize",
-	ExcludeNames = {},         -- contoh: {"Grass", "Flower", "Door"}
+	ExcludeNames = {},          -- contoh: {"Grass", "Flower", "Door"}
 }
 -- ===========================================
 
-local VERSION = "1.2.6"
+local VERSION = "1.3.6"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
@@ -61,25 +64,61 @@ if not game:IsLoaded() then
 end
 
 -- ---------- Daftar fitur ----------
+local G_VISUAL, G_OBJECT, G_OTHER = "Grafis & cahaya", "Objek", "Lainnya"
+
 local FEATURES = {
-	{ key = "quality",   label = "Grafis rendah",          objects = false },
-	{ key = "shadows",   label = "Shadow",                 objects = true },
-	{ key = "lighting",  label = "Lighting ringan",        objects = false },
-	{ key = "terrain",   label = "Air & terrain",          objects = false },
-	{ key = "post",      label = "Efek layar & atmosfer",  objects = true },
-	{ key = "particles", label = "Particle, trail & efek", objects = true },
-	{ key = "materials", label = "Material polos",         objects = true },
-	{ key = "mesh",      label = "Mesh ringan",            objects = true },
-	{ key = "hide",      label = "Part tembus transparan", objects = true },
-	{ key = "ui3d",      label = "Billboard jauh",         objects = true },
-	{ key = "coregui",   label = "Chat & player list",     objects = false },
+	{ key = "quality",   group = G_VISUAL, label = "Grafis rendah",         desc = "Turunkan level grafis Roblox",       objects = false },
+	{ key = "shadows",   group = G_VISUAL, label = "Shadow",                desc = "Matikan bayangan",                   objects = true },
+	{ key = "lighting",  group = G_VISUAL, label = "Lighting ringan",       desc = "Tanpa kabut dan pantulan",           objects = false },
+	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",         desc = "Air datar, tanpa rumput",            objects = false },
+	{ key = "post",      group = G_VISUAL, label = "Efek layar & atmosfer", desc = "Bloom, blur, awan, atmosfer",        objects = true },
+	{ key = "particles", group = G_OBJECT, label = "Particle & efek",       desc = "Particle, trail, beam, highlight",   objects = true },
+	{ key = "materials", group = G_OBJECT, label = "Material polos",        desc = "Tanpa pantulan material",            objects = true },
+	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",           desc = "Detail mesh diturunkan",             objects = true },
+	{ key = "hide",      group = G_OBJECT, label = "Part tembus transparan", desc = "Part tanpa tabrakan disembunyikan",  objects = true },
+	{ key = "decals",    group = G_OBJECT, label = "Decal & texture",       desc = "Sembunyikan decal dan texture",      objects = true },
+	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",        desc = "Label 3D jauh tidak digambar",       objects = true },
+	{ key = "nametag",   group = G_OBJECT, label = "Nama & bar HP",         desc = "Sembunyikan nama di atas kepala",    objects = true },
+	{ key = "coregui",   group = G_OTHER,  label = "Chat & player list",    desc = "Matikan chat dan daftar pemain",     objects = false },
+	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",           desc = "Hapus tekstur PBR (permanen)",       objects = true, warn = true },
+	{ key = "auto",      group = G_OTHER,  label = "Mode otomatis",         desc = "Pakai preset Hemat jika FPS rendah", objects = false },
+}
+
+local PRESETS = {
+	{
+		name = "Hemat",
+		level = 1,
+		flags = {
+			quality = true, shadows = true, lighting = true, terrain = true, post = true,
+			particles = true, materials = true, mesh = true, hide = true, decals = true,
+			ui3d = true, nametag = false, coregui = false, pbr = false,
+		},
+	},
+	{
+		name = "Seimbang",
+		level = 3,
+		flags = {
+			quality = true, shadows = true, lighting = true, terrain = true, post = true,
+			particles = true, materials = false, mesh = true, hide = false, decals = false,
+			ui3d = true, nametag = false, coregui = false, pbr = false,
+		},
+	},
+	{
+		name = "Cantik",
+		level = 8,
+		flags = {
+			quality = true, shadows = false, lighting = false, terrain = false, post = false,
+			particles = false, materials = false, mesh = false, hide = false, decals = false,
+			ui3d = true, nametag = false, coregui = false, pbr = false,
+		},
+	},
 }
 
 local OBJECT_FEATURE = {}
 local flags = {}
 for _, f in ipairs(FEATURES) do
 	OBJECT_FEATURE[f.key] = f.objects
-	flags[f.key] = CONFIG.Defaults[f.key] ~= false
+	flags[f.key] = CONFIG.Defaults[f.key] == true
 end
 
 local active = true -- saklar utama
@@ -87,6 +126,11 @@ local active = true -- saklar utama
 local function eff(key)
 	return active and flags[key]
 end
+
+-- Informasi yang ditampilkan di tab Statistik
+local totalProcessed = 0
+local totalErrors = 0
+local lastEvent = "-"
 
 -- ---------- Pengaturan global ----------
 local function trySet(inst, prop, value)
@@ -104,11 +148,12 @@ local function resolveQuality(n)
 	return Enum.QualityLevel.Level01
 end
 
-local qualityTarget = resolveQuality(CONFIG.QualityLevel)
+local qualityLevel = math.clamp(CONFIG.QualityLevel, 1, 10)
+local qualityTarget = resolveQuality(qualityLevel)
 local terrain = Workspace:FindFirstChildOfClass("Terrain")
 
--- Nilai asli global (kunci berupa string, aman). Restore hanya dilakukan
--- jika nilai saat ini masih sama dengan yang kita pasang.
+-- Nilai asli global (kunci berupa string). Restore hanya dilakukan jika
+-- nilai saat ini masih sama dengan yang kita pasang.
 local GSaved = {}
 
 local function syncGlobal(id, inst, prop, on, newValue)
@@ -132,6 +177,10 @@ local function syncGlobal(id, inst, prop, on, newValue)
 			end
 		end
 	end
+end
+
+local function restoreQuality()
+	syncGlobal("quality", settings().Rendering, "QualityLevel", false, qualityTarget)
 end
 
 -- Chat dan player list bawaan Roblox
@@ -158,6 +207,50 @@ local function applyCoreGui()
 	end
 end
 
+-- Mode otomatis: pantau FPS, pindah ke preset Hemat sekali jika terus rendah
+local applyPreset -- diisi di bagian UI
+local autoConn = nil
+
+local function stopAuto()
+	if autoConn then
+		autoConn:Disconnect()
+		autoConn = nil
+	end
+end
+
+local function startAuto()
+	if autoConn then
+		return
+	end
+	local frames, acc, windows, low = 0, 0, 0, 0
+	autoConn = RunService.Heartbeat:Connect(function(dt)
+		frames += 1
+		acc += dt
+		if acc < 5 then
+			return
+		end
+		local fps = frames / acc
+		frames, acc = 0, 0
+		windows += 1
+		if windows == 1 then
+			return -- abaikan 5 detik pertama (game masih memuat)
+		end
+		if fps < CONFIG.AutoFpsThreshold then
+			low += 1
+			if low >= 2 then
+				stopAuto()
+				flags.auto = false
+				lastEvent = ("Otomatis: preset Hemat aktif (FPS %d)"):format(math.floor(fps + 0.5))
+				if applyPreset then
+					applyPreset(PRESETS[1])
+				end
+			end
+		else
+			low = 0
+		end
+	end)
+end
+
 local function applyGlobal()
 	syncGlobal("quality", settings().Rendering, "QualityLevel", eff("quality"), qualityTarget)
 	syncGlobal("shadows", Lighting, "GlobalShadows", eff("shadows"), false)
@@ -175,6 +268,12 @@ local function applyGlobal()
 	end
 
 	applyCoreGui()
+
+	if eff("auto") then
+		startAuto()
+	else
+		stopAuto()
+	end
 end
 
 -- ---------- Optimasi per objek ----------
@@ -216,7 +315,7 @@ local function isExcluded(obj)
 	return false
 end
 
--- Bagian dari karakter? (agar aksesori/badan tidak ikut hilang)
+-- Bagian dari karakter? (agar aksesori, badan, dan wajah tidak ikut hilang)
 local function isInCharacter(obj)
 	local model = obj:FindFirstAncestorOfClass("Model")
 	while model do
@@ -230,11 +329,12 @@ end
 
 local function isRelevant(obj)
 	local cls = obj.ClassName
-	if PARTICLES[cls] or POST_EFFECTS[cls] or cls == "Atmosphere" or cls == "BillboardGui" then
+	if PARTICLES[cls] or POST_EFFECTS[cls] then
 		return true
 	end
-	if cls == "SurfaceAppearance" then
-		return CONFIG.RemoveSurfaceAppearance
+	if cls == "Atmosphere" or cls == "BillboardGui" or cls == "SurfaceAppearance"
+		or cls == "Decal" or cls == "Texture" or cls == "Humanoid" then
+		return true
 	end
 	return cls ~= "Terrain" and obj:IsA("BasePart")
 end
@@ -266,6 +366,7 @@ local ATTR = setmetatable({}, {
 local ENUM_OF = {
 	Material = Enum.Material,
 	RenderFidelity = Enum.RenderFidelity,
+	DisplayDistanceType = Enum.HumanoidDisplayDistanceType,
 }
 
 local function setProp(obj, key, wantOn, newValue, touched)
@@ -276,7 +377,7 @@ local function setProp(obj, key, wantOn, newValue, touched)
 			if ENUM_OF[key] then
 				obj:SetAttribute(attr, cur.Name)
 			elseif cur == math.huge then
-				obj:SetAttribute(attr, "inf") -- tak tak terhingga disimpan sebagai teks
+				obj:SetAttribute(attr, "inf") -- tak terhingga disimpan sebagai teks
 			else
 				obj:SetAttribute(attr, cur)
 			end
@@ -320,8 +421,14 @@ local function sync(obj)
 		local cap = CONFIG.BillboardMaxDistance
 		local want = eff("ui3d") and not excluded and obj.MaxDistance >= cap
 		setProp(obj, "MaxDistance", want, cap, touched)
+	elseif cls == "Decal" or cls == "Texture" then
+		local hideDecal = eff("decals") and not excluded and not isInCharacter(obj)
+		setProp(obj, "Transparency", hideDecal, 1, touched)
+	elseif cls == "Humanoid" then
+		setProp(obj, "DisplayDistanceType", eff("nametag") and not excluded,
+			Enum.HumanoidDisplayDistanceType.None, touched)
 	elseif cls == "SurfaceAppearance" then
-		if active and not excluded then
+		if eff("pbr") and not excluded then
 			obj:Destroy()
 		end
 	else
@@ -374,8 +481,10 @@ local function step(dt)
 			processed[obj] = version
 			local success, err = pcall(sync, obj)
 			batchCount += 1
+			totalProcessed += 1
 			if not success then
 				errorCount += 1
+				totalErrors += 1
 				if warnedCount < 5 then
 					warnedCount += 1
 					warn("[MobileOptimizer] gagal memproses " .. obj:GetFullName() .. ": " .. tostring(err))
@@ -446,15 +555,12 @@ local function onAdded(obj)
 	end
 end
 
--- ---------- UI ----------
-local rows = {}
+-- ---------- Aksi UI (dipakai tombol) ----------
+local rows = {} -- tiap elemen: { refresh = function }
 
 local function refreshUI()
 	for _, r in ipairs(rows) do
-		local on = r.get()
-		r.button.BackgroundColor3 = on and Color3.fromRGB(46, 150, 90) or Color3.fromRGB(80, 80, 88)
-		r.button.BackgroundTransparency = (r.dependsOnMaster and not active) and 0.6 or 0.1
-		r.button.Text = (on and "ON   " or "OFF  ") .. r.label
+		r.refresh()
 	end
 end
 
@@ -471,7 +577,31 @@ local function onToggle(key)
 	end
 end
 
--- Ping dalam ms (round trip), atau nil jika tidak bisa dibaca
+local function setQualityLevel(n)
+	n = math.clamp(n, 1, 10)
+	if n == qualityLevel then
+		return
+	end
+	restoreQuality() -- kembalikan dulu dengan target lama
+	qualityLevel = n
+	qualityTarget = resolveQuality(n)
+	applyGlobal()
+	refreshUI()
+end
+
+applyPreset = function(preset)
+	restoreQuality()
+	for key, value in pairs(preset.flags) do
+		flags[key] = value
+	end
+	qualityLevel = preset.level
+	qualityTarget = resolveQuality(qualityLevel)
+	applyGlobal()
+	refreshUI()
+	scheduleRescan()
+end
+
+-- ---------- Bantuan statistik ----------
 local function readPing()
 	local ok, value = pcall(function()
 		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
@@ -488,6 +618,81 @@ local function readPing()
 	return nil
 end
 
+local function readMemoryMb()
+	local ok, value = pcall(function()
+		return Stats:GetTotalMemoryUsageMb()
+	end)
+	if ok and type(value) == "number" then
+		return value
+	end
+	return nil
+end
+
+local function readInstanceCount()
+	local ok, value = pcall(function()
+		return Stats.InstanceCount
+	end)
+	if ok and type(value) == "number" then
+		return value
+	end
+	return nil
+end
+
+local function fmtInt(n)
+	local s = tostring(math.floor(n + 0.5))
+	local r = s:reverse():gsub("(%d%d%d)", "%1.")
+	r = r:reverse()
+	if r:sub(1, 1) == "." then
+		r = r:sub(2)
+	end
+	return r
+end
+
+local function deviceText()
+	local parts = {}
+	if UIS.TouchEnabled then
+		parts[#parts + 1] = "Sentuh"
+	end
+	if UIS.KeyboardEnabled then
+		parts[#parts + 1] = "Keyboard"
+	end
+	if UIS.GamepadEnabled then
+		parts[#parts + 1] = "Gamepad"
+	end
+	if #parts == 0 then
+		return "-"
+	end
+	return table.concat(parts, " + ")
+end
+
+-- ---------- UI ----------
+local C = {
+	panel = Color3.fromRGB(20, 22, 28),
+	card = Color3.fromRGB(34, 37, 46),
+	cardHi = Color3.fromRGB(52, 57, 70),
+	text = Color3.fromRGB(240, 242, 248),
+	sub = Color3.fromRGB(150, 156, 172),
+	accent = Color3.fromRGB(64, 140, 255),
+	on = Color3.fromRGB(48, 184, 112),
+	off = Color3.fromRGB(84, 88, 100),
+	warn = Color3.fromRGB(255, 190, 70),
+	bad = Color3.fromRGB(240, 90, 90),
+	stroke = Color3.fromRGB(60, 64, 78),
+}
+
+local function new(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function round(parent, radius)
+	return new("UICorner", { CornerRadius = UDim.new(0, radius) }, parent)
+end
+
 local function buildUI()
 	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
@@ -498,80 +703,616 @@ local function buildUI()
 		oldGui:Destroy()
 	end
 
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "MobileOptimizerUI"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 50
+	local gui = new("ScreenGui", {
+		Name = "MobileOptimizerUI",
+		ResetOnSpawn = false,
+		DisplayOrder = 50,
+		IgnoreGuiInset = true,
+	})
 
-	local openBtn = Instance.new("TextButton")
-	openBtn.Name = "OpenButton"
-	openBtn.Size = UDim2.fromOffset(44, 44)
-	openBtn.AnchorPoint = Vector2.new(0, 0.5)
-	openBtn.Position = UDim2.new(0, 12, 0.5, 0)
-	openBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-	openBtn.BackgroundTransparency = 0.3
-	openBtn.TextColor3 = Color3.new(1, 1, 1)
-	openBtn.Font = Enum.Font.GothamBold
-	openBtn.TextSize = 13
-	openBtn.Text = "OPT"
-	local c1 = Instance.new("UICorner")
-	c1.CornerRadius = UDim.new(0, 10)
-	c1.Parent = openBtn
-	openBtn.Parent = gui
+	-- ===== Tombol buka (gambar, bisa digeser) =====
+	local openBtn = new("ImageButton", {
+		Name = "OpenButton",
+		Size = UDim2.fromOffset(48, 48),
+		Position = UDim2.new(0, 12, 0.5, -24),
+		BackgroundColor3 = C.panel,
+		BackgroundTransparency = 0.3,
+		Image = "rbxassetid://" .. tostring(CONFIG.ButtonImageId),
+		ScaleType = Enum.ScaleType.Fit,
+		AutoButtonColor = false,
+	}, gui)
+	round(openBtn, 12)
+	local fallbackLabel = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = C.text,
+		Text = "OPT",
+	}, openBtn)
 
-	local panel = Instance.new("Frame")
-	panel.Name = "Panel"
-	panel.Visible = false
-	panel.AnchorPoint = Vector2.new(0, 0.5)
-	panel.Position = UDim2.new(0, 66, 0.5, 0)
-	panel.Size = UDim2.new(0, 230, 0.8, 0)
-	panel.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-	panel.BackgroundTransparency = 0.1
-	local c2 = Instance.new("UICorner")
-	c2.CornerRadius = UDim.new(0, 10)
-	c2.Parent = panel
-	local limit = Instance.new("UISizeConstraint")
-	limit.MaxSize = Vector2.new(230, 360)
-	limit.Parent = panel
-	panel.Parent = gui
+	local function updateImageState()
+		local loaded = openBtn.IsLoaded
+		fallbackLabel.Visible = not loaded
+		openBtn.BackgroundTransparency = loaded and 1 or 0.3
+	end
+	openBtn:GetPropertyChangedSignal("IsLoaded"):Connect(updateImageState)
+	updateImageState()
 
-	local list = Instance.new("ScrollingFrame")
-	list.Position = UDim2.new(0, 6, 0, 6)
-	list.Size = UDim2.new(1, -12, 1, -58)
-	list.BackgroundTransparency = 1
-	list.BorderSizePixel = 0
-	list.ScrollBarThickness = 4
-	list.CanvasSize = UDim2.new()
-	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	list.Parent = panel
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 4)
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = list
+	-- ===== Panel =====
+	local panel = new("Frame", {
+		Name = "Panel",
+		Visible = false,
+		Size = UDim2.fromOffset(290, 340),
+		BackgroundColor3 = C.panel,
+		BackgroundTransparency = 0.03,
+		ClipsDescendants = true,
+	}, gui)
+	round(panel, 14)
+	new("UIStroke", { Color = C.stroke, Thickness = 1, Transparency = 0.3 }, panel)
 
-	local meter = Instance.new("TextLabel")
-	meter.Position = UDim2.new(0, 6, 1, -52)
-	meter.Size = UDim2.new(1, -12, 0, 22)
-	meter.BackgroundTransparency = 1
-	meter.TextColor3 = Color3.fromRGB(235, 235, 245)
-	meter.Font = Enum.Font.GothamMedium
-	meter.TextSize = 13
-	meter.TextXAlignment = Enum.TextXAlignment.Left
-	meter.Text = "FPS -"
-	meter.Parent = panel
+	-- Header
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 6),
+		Size = UDim2.new(1, -56, 0, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "Mobile Optimizer",
+	}, panel)
+	local subtitle = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 24),
+		Size = UDim2.new(1, -56, 0, 14),
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "v" .. VERSION,
+	}, panel)
+	local closeBtn = new("TextButton", {
+		Position = UDim2.new(1, -36, 0, 6),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = C.card,
+		TextColor3 = C.text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 18,
+		Text = "×",
+	}, panel)
+	round(closeBtn, 8)
 
-	local status = Instance.new("TextLabel")
-	status.Position = UDim2.new(0, 6, 1, -26)
-	status.Size = UDim2.new(1, -12, 0, 22)
-	status.BackgroundTransparency = 1
-	status.TextColor3 = Color3.fromRGB(190, 190, 200)
-	status.Font = Enum.Font.Gotham
-	status.TextSize = 12
-	status.TextXAlignment = Enum.TextXAlignment.Left
-	status.Text = "v" .. VERSION .. " · Memproses..."
-	status.Parent = panel
+	-- Tab
+	local tabBar = new("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 8, 0, 44),
+		Size = UDim2.new(1, -16, 0, 28),
+	}, panel)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, tabBar)
+
+	local pageHolder = new("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 8, 0, 78),
+		Size = UDim2.new(1, -16, 1, -106),
+	}, panel)
+
+	local pages, tabButtons = {}, {}
+	local currentTab = "features"
+
+	local function makePage(name)
+		local page = new("ScrollingFrame", {
+			Name = name,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1),
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 3,
+			Visible = false,
+		}, pageHolder)
+		new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+		pages[name] = page
+		return page
+	end
+
+	local featPage = makePage("features")
+	local statsPage = makePage("stats")
+	local infoPage = makePage("info")
+
+	local function showTab(name)
+		currentTab = name
+		for key, page in pairs(pages) do
+			page.Visible = (key == name)
+		end
+		for key, btn in pairs(tabButtons) do
+			local selected = (key == name)
+			btn.BackgroundColor3 = selected and C.accent or C.card
+			btn.TextColor3 = selected and Color3.new(1, 1, 1) or C.sub
+		end
+	end
+
+	for i, info in ipairs({ { "features", "Fitur" }, { "stats", "Statistik" }, { "info", "Info" } }) do
+		local btn = new("TextButton", {
+			LayoutOrder = i,
+			Size = UDim2.new(1 / 3, -4, 1, 0),
+			BackgroundColor3 = C.card,
+			TextColor3 = C.sub,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			Text = info[2],
+			AutoButtonColor = false,
+		}, tabBar)
+		round(btn, 8)
+		btn.Activated:Connect(function()
+			showTab(info[1])
+		end)
+		tabButtons[info[1]] = btn
+	end
+
+	-- Footer (status pemrosesan)
+	local status = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 1, -24),
+		Size = UDim2.new(1, -24, 0, 20),
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "Memproses...",
+	}, panel)
 	setStatus = function(text)
 		status.Text = text
+	end
+
+	-- ===== Tab Fitur =====
+	local order = 0
+	local function nextOrder()
+		order += 1
+		return order
+	end
+
+	local function makeToggleRow(title, desc, get, onClick, dependsOnMaster, warnColor)
+		local btn = new("TextButton", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(1, -6, 0, 46),
+			BackgroundColor3 = C.card,
+			AutoButtonColor = false,
+			Text = "",
+		}, featPage)
+		round(btn, 8)
+		local titleLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 10, 0, 6),
+			Size = UDim2.new(1, -64, 0, 18),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = C.text,
+			Text = title,
+		}, btn)
+		local descLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 10, 0, 24),
+			Size = UDim2.new(1, -64, 0, 16),
+			Font = Enum.Font.Gotham,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = warnColor and C.warn or C.sub,
+			Text = desc,
+		}, btn)
+		local pill = new("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -10, 0.5, 0),
+			Size = UDim2.fromOffset(40, 22),
+			BackgroundColor3 = C.off,
+		}, btn)
+		round(pill, 11)
+		local knob = new("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 2, 0.5, 0),
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+		}, pill)
+		round(knob, 9)
+
+		btn.Activated:Connect(onClick)
+		rows[#rows + 1] = {
+			refresh = function()
+				local on = get()
+				pill.BackgroundColor3 = on and C.on or C.off
+				knob.Position = on and UDim2.new(1, -20, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)
+				local dim = dependsOnMaster and not active
+				local transparency = dim and 0.5 or 0
+				titleLabel.TextTransparency = transparency
+				descLabel.TextTransparency = transparency
+				pill.BackgroundTransparency = transparency
+			end,
+		}
+	end
+
+	local function sectionHeader(text)
+		local label = new("TextLabel", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(1, -6, 0, 20),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.accent,
+			Text = string.upper(text),
+		}, featPage)
+		new("UIPadding", { PaddingLeft = UDim.new(0, 4) }, label)
+	end
+
+	-- Saklar utama
+	makeToggleRow("Optimasi aktif", "Saklar utama semua fitur", function()
+		return active
+	end, function()
+		onToggle(nil)
+	end, false, false)
+
+	-- Preset
+	local presetCard = new("Frame", {
+		LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, -6, 0, 58),
+		BackgroundColor3 = C.card,
+	}, featPage)
+	round(presetCard, 8)
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 10, 0, 6),
+		Size = UDim2.new(1, -20, 0, 14),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "Preset",
+	}, presetCard)
+	local presetRow = new("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 8, 0, 24),
+		Size = UDim2.new(1, -16, 0, 28),
+	}, presetCard)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, presetRow)
+	for i, preset in ipairs(PRESETS) do
+		local b = new("TextButton", {
+			LayoutOrder = i,
+			Size = UDim2.new(1 / #PRESETS, -4, 1, 0),
+			BackgroundColor3 = C.cardHi,
+			TextColor3 = C.text,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			Text = preset.name,
+		}, presetRow)
+		round(b, 6)
+		b.Activated:Connect(function()
+			lastEvent = "Preset " .. preset.name .. " diterapkan"
+			applyPreset(preset)
+		end)
+	end
+
+	-- Pengatur level grafis
+	local stepCard = new("Frame", {
+		LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, -6, 0, 46),
+		BackgroundColor3 = C.card,
+	}, featPage)
+	round(stepCard, 8)
+	local stepTitle = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 10, 0, 6),
+		Size = UDim2.new(1, -120, 0, 18),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.text,
+		Text = "Level grafis",
+	}, stepCard)
+	local stepDesc = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 10, 0, 24),
+		Size = UDim2.new(1, -120, 0, 16),
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "1 = paling ringan",
+	}, stepCard)
+	local minusBtn = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -78, 0.5, 0),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = C.cardHi,
+		TextColor3 = C.text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 18,
+		Text = "-",
+	}, stepCard)
+	round(minusBtn, 8)
+	local levelLabel = new("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -46, 0.5, 0),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextColor3 = C.text,
+		Text = tostring(qualityLevel),
+	}, stepCard)
+	local plusBtn = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = C.cardHi,
+		TextColor3 = C.text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 18,
+		Text = "+",
+	}, stepCard)
+	round(plusBtn, 8)
+	minusBtn.Activated:Connect(function()
+		setQualityLevel(qualityLevel - 1)
+	end)
+	plusBtn.Activated:Connect(function()
+		setQualityLevel(qualityLevel + 1)
+	end)
+	rows[#rows + 1] = {
+		refresh = function()
+			levelLabel.Text = tostring(qualityLevel)
+			local dim = not eff("quality")
+			local transparency = dim and 0.5 or 0
+			stepTitle.TextTransparency = transparency
+			stepDesc.TextTransparency = transparency
+			levelLabel.TextTransparency = transparency
+		end,
+	}
+
+	-- Daftar fitur per kelompok
+	local lastGroup = nil
+	for _, f in ipairs(FEATURES) do
+		if f.group ~= lastGroup then
+			lastGroup = f.group
+			sectionHeader(f.group)
+		end
+		local key = f.key
+		makeToggleRow(f.label, f.desc, function()
+			return flags[key]
+		end, function()
+			onToggle(key)
+		end, true, f.warn)
+	end
+
+	-- ===== Tab Statistik =====
+	local HISTORY = 30
+	local fpsHistory = {}
+	local statValues = {}
+
+	local graphCard = new("Frame", {
+		LayoutOrder = 1,
+		Size = UDim2.new(1, -6, 0, 78),
+		BackgroundColor3 = C.card,
+	}, statsPage)
+	round(graphCard, 8)
+	new("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 10, 0, 6),
+		Size = UDim2.new(1, -20, 0, 14),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.sub,
+		Text = "FPS (30 detik terakhir)",
+	}, graphCard)
+	local graph = new("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 10, 0, 24),
+		Size = UDim2.new(1, -20, 0, 46),
+	}, graphCard)
+	local bars = {}
+	for i = 1, HISTORY do
+		bars[i] = new("Frame", {
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new((i - 1) / HISTORY, 0, 1, 0),
+			Size = UDim2.new(1 / HISTORY, -1, 0.02, 0),
+			BackgroundColor3 = C.off,
+			BorderSizePixel = 0,
+		}, graph)
+	end
+
+	local listCard = new("Frame", {
+		LayoutOrder = 2,
+		Size = UDim2.new(1, -6, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.card,
+	}, statsPage)
+	round(listCard, 8)
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, listCard)
+	new("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, listCard)
+
+	local function statRow(rowOrder, key, title)
+		local row = new("Frame", {
+			LayoutOrder = rowOrder,
+			Size = UDim2.new(1, 0, 0, 22),
+			BackgroundTransparency = 1,
+		}, listCard)
+		new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 10, 0, 0),
+			Size = UDim2.new(0.5, -10, 1, 0),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.sub,
+			Text = title,
+		}, row)
+		statValues[key] = new("TextLabel", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -10, 0, 0),
+			Size = UDim2.new(0.5, -10, 1, 0),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextColor3 = C.text,
+			Text = "-",
+		}, row)
+	end
+
+	statRow(1, "fps", "FPS")
+	statRow(2, "ping", "Ping")
+	statRow(3, "memory", "Memori")
+	statRow(4, "instances", "Jumlah Instance")
+	statRow(5, "quality", "Level grafis aktif")
+	statRow(6, "done", "Objek diproses")
+	statRow(7, "errors", "Error")
+	statRow(8, "device", "Input perangkat")
+	statRow(9, "screen", "Ukuran layar")
+	statValues.device.Text = deviceText()
+
+	local eventCard = new("Frame", {
+		LayoutOrder = 3,
+		Size = UDim2.new(1, -6, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.card,
+	}, statsPage)
+	round(eventCard, 8)
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 8),
+		PaddingBottom = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+	}, eventCard)
+	local eventLabel = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextColor3 = C.sub,
+		Text = "",
+	}, eventCard)
+
+	local function updateStats(fps, ping)
+		-- Grafik
+		local count = #fpsHistory
+		for i = 1, HISTORY do
+			local idx = i - (HISTORY - count)
+			local value = fpsHistory[idx] or 0
+			local bar = bars[i]
+			bar.Size = UDim2.new(1 / HISTORY, -1, math.clamp(value / 60, 0.02, 1), 0)
+			bar.BackgroundColor3 = value >= 45 and C.on or (value >= 30 and C.warn or (value > 0 and C.bad or C.off))
+		end
+
+		local fpsRounded = math.floor(fps + 0.5)
+		statValues.fps.Text = tostring(fpsRounded)
+		statValues.fps.TextColor3 = fps >= 45 and C.on or (fps >= 30 and C.warn or C.bad)
+		statValues.ping.Text = ping and (math.floor(ping + 0.5) .. " ms") or "-"
+		statValues.ping.TextColor3 = (ping and ping > 200) and C.bad or C.text
+
+		local mem = readMemoryMb()
+		statValues.memory.Text = mem and (math.floor(mem + 0.5) .. " MB") or "-"
+		local inst = readInstanceCount()
+		statValues.instances.Text = inst and fmtInt(inst) or "-"
+
+		local okQ, q = pcall(function()
+			return settings().Rendering.QualityLevel
+		end)
+		statValues.quality.Text = (okQ and typeof(q) == "EnumItem") and q.Name or "-"
+		statValues.done.Text = fmtInt(totalProcessed)
+		statValues.errors.Text = tostring(totalErrors)
+		statValues.errors.TextColor3 = totalErrors > 0 and C.bad or C.text
+		statValues.screen.Text = ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y)
+		eventLabel.Text = "Peristiwa terakhir: " .. lastEvent
+	end
+
+	-- ===== Tab Info =====
+	local function infoCard(infoOrder, title, body)
+		local card = new("Frame", {
+			LayoutOrder = infoOrder,
+			Size = UDim2.new(1, -6, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = C.card,
+		}, infoPage)
+		round(card, 8)
+		new("UIPadding", {
+			PaddingTop = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 8),
+			PaddingLeft = UDim.new(0, 10),
+			PaddingRight = UDim.new(0, 10),
+		}, card)
+		new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+		new("TextLabel", {
+			LayoutOrder = 1,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 16),
+			Font = Enum.Font.GothamBold,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = C.text,
+			Text = title,
+		}, card)
+		new("TextLabel", {
+			LayoutOrder = 2,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			TextWrapped = true,
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextColor3 = C.sub,
+			Text = body,
+		}, card)
+	end
+
+	infoCard(1, "Tentang", "MobileOptimizer v" .. VERSION .. " menurunkan beban rendering di HP dengan "
+		.. "mengubah tampilan di sisi kamu saja. Pemain lain dan server tidak terpengaruh.")
+	infoCard(2, "Cara pakai", "Ketuk baris untuk menyalakan atau mematikan fitur. Mematikan fitur "
+		.. "mengembalikan nilai aslinya. Tombol bulat bisa digeser ke mana saja, ketuk sekali untuk "
+		.. "membuka atau menutup panel.")
+	infoCard(3, "Preset", "Hemat: semua pengurangan aktif, grafis level 1. "
+		.. "Seimbang: visual lebih bagus, tetap ringan, grafis level 3. "
+		.. "Cantik: hampir semua pengurangan mati, grafis level 8. "
+		.. "Preset tidak pernah mengaktifkan penghapusan tekstur PBR.")
+	infoCard(4, "Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
+		.. "FPS normal tapi ping di atas 200 ms berarti koneksi bermasalah. "
+		.. "Lihat grafik dan angkanya di tab Statistik.")
+	infoCard(5, "Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
+		.. "atau isi ExcludeNames di bagian CONFIG pada script.")
+	infoCard(6, "Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
+		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
+		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik.")
+
+	-- ===== Posisi panel, meter, buka/tutup =====
+	local function placePanel()
+		local screen = gui.AbsoluteSize
+		local pw = math.min(290, screen.X - 16)
+		local ph = math.min(400, screen.Y - 16)
+		panel.Size = UDim2.fromOffset(pw, ph)
+		local bx, by = openBtn.AbsolutePosition.X, openBtn.AbsolutePosition.Y
+		local bw, bh = openBtn.AbsoluteSize.X, openBtn.AbsoluteSize.Y
+		local x = bx + bw + 8
+		if x + pw > screen.X - 8 then
+			x = bx - pw - 8
+		end
+		x = math.clamp(x, 8, math.max(8, screen.X - pw - 8))
+		local y = math.clamp(by + bh / 2 - ph / 2, 8, math.max(8, screen.Y - ph - 8))
+		panel.Position = UDim2.fromOffset(x, y)
 	end
 
 	-- Meter FPS dan ping: hanya berjalan saat panel terbuka
@@ -584,21 +1325,33 @@ local function buildUI()
 		meterConn = RunService.Heartbeat:Connect(function(dt)
 			frames += 1
 			acc += dt
-			if acc >= 1 then
-				local fps = frames / acc
-				frames, acc = 0, 0
-				local ping = readPing()
-				local hint = ""
-				if fps < 30 then
-					hint = " · HP berat"
-				elseif ping and ping > 200 then
-					hint = " · koneksi"
-				end
-				meter.Text = ("FPS %d · %s%s"):format(
-					math.floor(fps + 0.5),
-					ping and (math.floor(ping + 0.5) .. " ms") or "- ms",
-					hint
-				)
+			if acc < 1 then
+				return
+			end
+			local fps = frames / acc
+			frames, acc = 0, 0
+			local ping = readPing()
+
+			fpsHistory[#fpsHistory + 1] = fps
+			if #fpsHistory > HISTORY then
+				table.remove(fpsHistory, 1)
+			end
+
+			local hint = ""
+			if fps < 30 then
+				hint = " · HP berat"
+			elseif ping and ping > 200 then
+				hint = " · koneksi"
+			end
+			subtitle.Text = ("v%s · FPS %d · %s%s"):format(
+				VERSION,
+				math.floor(fps + 0.5),
+				ping and (math.floor(ping + 0.5) .. " ms") or "- ms",
+				hint
+			)
+
+			if currentTab == "stats" then
+				updateStats(fps, ping)
 			end
 		end)
 	end
@@ -609,56 +1362,89 @@ local function buildUI()
 		end
 	end
 
-	local function makeRow(order, label, get, onClick, dependsOnMaster)
-		local btn = Instance.new("TextButton")
-		btn.LayoutOrder = order
-		btn.Size = UDim2.new(1, -8, 0, 32)
-		btn.Font = Enum.Font.GothamMedium
-		btn.TextSize = 13
-		btn.TextColor3 = Color3.new(1, 1, 1)
-		btn.TextXAlignment = Enum.TextXAlignment.Left
-		btn.TextTruncate = Enum.TextTruncate.AtEnd
-		local pad = Instance.new("UIPadding")
-		pad.PaddingLeft = UDim.new(0, 10)
-		pad.PaddingRight = UDim.new(0, 6)
-		pad.Parent = btn
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(0, 6)
-		corner.Parent = btn
-		btn.Activated:Connect(onClick)
-		btn.Parent = list
-		rows[#rows + 1] = {
-			button = btn,
-			label = label,
-			get = get,
-			dependsOnMaster = dependsOnMaster,
-		}
-	end
-
-	makeRow(0, "Optimasi (semua)", function()
-		return active
-	end, function()
-		onToggle(nil)
-	end, false)
-
-	for i, f in ipairs(FEATURES) do
-		local key = f.key
-		makeRow(i, f.label, function()
-			return flags[key]
-		end, function()
-			onToggle(key)
-		end, true)
-	end
-
-	openBtn.Activated:Connect(function()
-		panel.Visible = not panel.Visible
-		if panel.Visible then
+	local function setPanelVisible(visible)
+		if visible then
+			placePanel()
+			panel.Visible = true
 			startMeter()
 		else
+			panel.Visible = false
 			stopMeter()
 		end
+	end
+
+	closeBtn.Activated:Connect(function()
+		setPanelVisible(false)
 	end)
 
+	-- Tombol buka: geser untuk memindahkan, ketuk untuk buka/tutup
+	local function makeDraggable(btn, onTap)
+		local pressed = false
+		btn.InputBegan:Connect(function(input)
+			local inputType = input.UserInputType
+			if inputType ~= Enum.UserInputType.Touch and inputType ~= Enum.UserInputType.MouseButton1 then
+				return
+			end
+			if pressed then
+				return
+			end
+			pressed = true
+
+			local moved = false
+			local startX, startY = input.Position.X, input.Position.Y
+			local basePos = btn.Position
+			local curDx, curDy = 0, 0
+			local moveConn, endConn
+
+			moveConn = UIS.InputChanged:Connect(function(changed)
+				if changed ~= input and changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+					return
+				end
+				curDx = changed.Position.X - startX
+				curDy = changed.Position.Y - startY
+				if not moved and (curDx * curDx + curDy * curDy) > 64 then
+					moved = true
+				end
+				if moved then
+					btn.Position = UDim2.new(
+						basePos.X.Scale, basePos.X.Offset + curDx,
+						basePos.Y.Scale, basePos.Y.Offset + curDy
+					)
+				end
+			end)
+
+			endConn = input.Changed:Connect(function()
+				if input.UserInputState ~= Enum.UserInputState.End then
+					return
+				end
+				endConn:Disconnect()
+				moveConn:Disconnect()
+				pressed = false
+				if moved then
+					-- Rapikan: pastikan tombol tetap di dalam layar
+					local screen = gui.AbsoluteSize
+					local w, h = btn.Size.X.Offset, btn.Size.Y.Offset
+					local x = basePos.X.Scale * screen.X + basePos.X.Offset + curDx
+					local y = basePos.Y.Scale * screen.Y + basePos.Y.Offset + curDy
+					btn.Position = UDim2.fromOffset(
+						math.clamp(x, 0, math.max(0, screen.X - w)),
+						math.clamp(y, 0, math.max(0, screen.Y - h))
+					)
+					if panel.Visible then
+						placePanel()
+					end
+				else
+					onTap()
+				end
+			end)
+		end)
+	end
+
+	makeDraggable(openBtn, function()
+		setPanelVisible(not panel.Visible)
+	end)
+
+	showTab("features")
 	refreshUI()
 	gui.Parent = playerGui
 end
@@ -667,7 +1453,10 @@ end
 applyGlobal()
 
 if CONFIG.ShowUI then
-	buildUI()
+	local okUI, errUI = pcall(buildUI)
+	if not okUI then
+		warn("[MobileOptimizer] UI gagal dibuat: " .. tostring(errUI))
+	end
 end
 
 rescan()
