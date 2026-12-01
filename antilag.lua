@@ -14,6 +14,9 @@ local CONFIG = {
 	ForceOnAllDevices = false,  -- true = aktif juga di PC (untuk tes)
 	ShowUI = true,              -- tampilkan tombol dan panel
 	ButtonImageId = 112357232258247, -- ID gambar (Image asset) untuk tombol buka dan logo
+	FadeButton = true,          -- tombol memudar saat tidak dipakai
+	FadeDelay = 3,              -- detik sebelum tombol memudar
+	UIScalePercent = 100,       -- ukuran UI awal, 80 sampai 120
 	QualityLevel = 1,           -- level grafis awal, 1 (paling ringan) sampai 10
 	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms)
 	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
@@ -40,6 +43,7 @@ local CONFIG = {
 		nametag = false,  -- nama dan bar HP karakter disembunyikan
 		coregui = false,  -- matikan chat dan player list bawaan
 		pbr = false,      -- hapus tekstur PBR (PERMANEN sampai masuk ulang)
+		saver = false,    -- hemat daya: render 3D dimatikan (layar hitam)
 		auto = false,     -- pindah ke preset Hemat jika FPS rendah terus
 	},
 
@@ -49,7 +53,7 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.3.7"
+local VERSION = "1.3.10"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
@@ -86,6 +90,7 @@ local FEATURES = {
 	{ key = "nametag",   group = G_OBJECT, label = "Nama & bar HP",          desc = "Sembunyikan nama di atas kepala",    objects = true },
 	{ key = "coregui",   group = G_OTHER,  label = "Chat & player list",     desc = "Matikan chat dan daftar pemain",     objects = false },
 	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",            desc = "Hapus tekstur PBR (permanen)",       objects = true, warn = true },
+	{ key = "saver",     group = G_OTHER,  label = "Hemat daya",             desc = "Layar 3D mati, UI tetap tampil",     objects = false, warn = true },
 	{ key = "auto",      group = G_OTHER,  label = "Mode otomatis",          desc = "Preset Hemat jika FPS rendah",       objects = false },
 }
 
@@ -136,6 +141,16 @@ end
 local totalProcessed = 0
 local totalErrors = 0
 local lastEvent = "-"
+local uiScalePct = math.clamp(CONFIG.UIScalePercent, 80, 120)
+
+-- Log error singkat (ditampilkan di UI agar tidak perlu membuka Output)
+local errorLog = {}
+local function logError(message)
+	errorLog[#errorLog + 1] = message
+	if #errorLog > 6 then
+		table.remove(errorLog, 1)
+	end
+end
 
 -- ---------- Pengaturan global ----------
 local function trySet(inst, prop, value)
@@ -212,6 +227,18 @@ local function applyCoreGui()
 	end
 end
 
+-- Hemat daya: matikan render 3D (UI ScreenGui tetap tampil)
+local saverOn = false
+local function applySaver()
+	local want = eff("saver") == true
+	if want ~= saverOn then
+		saverOn = want
+		pcall(function()
+			RunService:Set3dRenderingEnabled(not want)
+		end)
+	end
+end
+
 -- Mode otomatis: pantau FPS, pindah ke preset Hemat sekali jika terus rendah
 local applyPreset -- diisi di bagian aksi UI
 local autoConn = nil
@@ -273,6 +300,7 @@ local function applyGlobal()
 	end
 
 	applyCoreGui()
+	applySaver()
 
 	if eff("auto") then
 		startAuto()
@@ -492,7 +520,9 @@ local function step(dt)
 				totalErrors += 1
 				if warnedCount < 5 then
 					warnedCount += 1
-					warn("[MobileOptimizer] gagal memproses " .. obj:GetFullName() .. ": " .. tostring(err))
+					local message = "gagal memproses " .. obj:GetFullName() .. ": " .. tostring(err)
+					warn("[MobileOptimizer] " .. message)
+					logError(message)
 				end
 			end
 		end
@@ -508,7 +538,7 @@ local function step(dt)
 		print(("[MobileOptimizer v%s] %d objek diproses, %d gagal"):format(VERSION, batchCount, errorCount))
 	end
 	if errorCount > 0 then
-		setStatus(("Selesai, %d error (lihat Output)"):format(errorCount))
+		setStatus(("Selesai, %d error (lihat tab Statistik)"):format(errorCount))
 	else
 		setStatus(("Selesai (%d objek)"):format(batchCount))
 	end
@@ -617,6 +647,15 @@ local function presetMatches(preset)
 		end
 	end
 	return true
+end
+
+local function currentPresetName()
+	for _, preset in ipairs(PRESETS) do
+		if presetMatches(preset) then
+			return preset.name
+		end
+	end
+	return "Kustom"
 end
 
 local function countEnabled()
@@ -805,6 +844,55 @@ local function makeSwitch(parent)
 	end
 end
 
+-- Kotak pesan di layar jika seluruh UI gagal dibuat (agar bisa difoto/dibaca
+-- tanpa membuka Output)
+local function showFatalNotice(message)
+	pcall(function()
+		local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui", 5)
+		if not playerGui then
+			return
+		end
+		local old = playerGui:FindFirstChild("MobileOptimizerError")
+		if old then
+			old:Destroy()
+		end
+		local g = new("ScreenGui", {
+			Name = "MobileOptimizerError",
+			ResetOnSpawn = false,
+			DisplayOrder = 60,
+			IgnoreGuiInset = true,
+		})
+		local box = new("TextButton", {
+			Position = UDim2.new(0, 12, 0, 12),
+			Size = UDim2.fromOffset(340, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = C.card,
+			AutoButtonColor = false,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Font = Enum.Font.Gotham,
+			TextSize = 13,
+			TextColor3 = C.text,
+			Text = "Mobile Optimizer v" .. VERSION .. ": UI gagal dibuat.\n"
+				.. "Optimasi tetap berjalan. Kirim pesan ini ke pengembang:\n\n"
+				.. tostring(message) .. "\n\n(Ketuk untuk menutup)",
+		}, g)
+		round(box, 12)
+		thinBorder(box, C.bad, 0.2)
+		new("UIPadding", {
+			PaddingTop = UDim.new(0, 12),
+			PaddingBottom = UDim.new(0, 12),
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 14),
+		}, box)
+		box.Activated:Connect(function()
+			g:Destroy()
+		end)
+		g.Parent = playerGui
+	end)
+end
+
 local function buildUI()
 	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 
@@ -823,6 +911,10 @@ local function buildUI()
 	})
 
 	local imageUrl = "rbxassetid://" .. tostring(CONFIG.ButtonImageId)
+
+	-- Fungsi yang diisi di bagian bawah (dipakai lebih awal oleh tombol)
+	local placePanel
+	local setUiScale
 
 	-- ===== Tombol buka (gambar, bisa digeser) =====
 	local openBtn = new("ImageButton", {
@@ -853,7 +945,7 @@ local function buildUI()
 		ZIndex = 3,
 	}, openBtn)
 	round(openDot, 6)
-	new("UIStroke", { Color = C.bg, Thickness = 2 }, openDot)
+	local openDotStroke = new("UIStroke", { Color = C.bg, Thickness = 2 }, openDot)
 
 	local function updateOpenImage()
 		local loaded = openBtn.IsLoaded
@@ -874,7 +966,7 @@ local function buildUI()
 	}, gui)
 	round(panel, 16)
 	thinBorder(panel, C.line, 0.1)
-	local panelScale = new("UIScale", { Scale = 1 }, panel)
+	local panelScale = new("UIScale", { Scale = uiScalePct / 100 }, panel)
 
 	-- ===== Header: logo, judul, versi, tutup =====
 	local logo = new("Frame", {
@@ -1000,8 +1092,11 @@ local function buildUI()
 			end
 			lastActive = active
 			statusTitle.Text = active and "Optimizer aktif" or "Optimizer nonaktif"
-			statusSub.Text = active and (countEnabled() .. " fitur menyala")
-				or "Semua pengaturan dikembalikan"
+			if active then
+				statusSub.Text = ("%d fitur menyala · %s"):format(countEnabled(), currentPresetName())
+			else
+				statusSub.Text = "Semua pengaturan dikembalikan"
+			end
 		end,
 	}
 
@@ -1121,6 +1216,7 @@ local function buildUI()
 		Font = Enum.Font.Gotham,
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextColor3 = C.sub,
 		Text = "Memproses...",
 	}, panel)
@@ -1207,78 +1303,88 @@ local function buildUI()
 		end,
 	}
 
-	-- Pengatur level grafis
-	local stepCard = new("Frame", {
-		LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, 0, 0, 56),
-		BackgroundColor3 = C.card,
-	}, featPage)
-	round(stepCard, 12)
-	thinBorder(stepCard)
-	local stepTitle = new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 14, 0, 9),
-		Size = UDim2.new(1, -140, 0, 18),
-		Font = Enum.Font.GothamMedium,
-		TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = C.text,
-		Text = "Level grafis",
-	}, stepCard)
-	local stepDesc = new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 14, 0, 28),
-		Size = UDim2.new(1, -140, 0, 16),
-		Font = Enum.Font.Gotham,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = C.sub,
-		Text = "1 = paling ringan",
-	}, stepCard)
-
-	local function stepButton(text, xOffset)
-		local b = new("TextButton", {
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, xOffset, 0.5, 0),
-			Size = UDim2.fromOffset(32, 32),
-			BackgroundColor3 = C.soft,
-			AutoButtonColor = false,
+	-- Baris pengatur angka (-/+), dipakai untuk level grafis dan ukuran UI
+	local function makeStepperRow(title, desc, getText, onMinus, onPlus, isDim)
+		local row = new("Frame", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(1, 0, 0, 56),
+			BackgroundColor3 = C.card,
+		}, featPage)
+		round(row, 12)
+		thinBorder(row)
+		local titleLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 14, 0, 9),
+			Size = UDim2.new(1, -140, 0, 18),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			TextColor3 = C.text,
+			Text = title,
+		}, row)
+		local descLabel = new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 14, 0, 28),
+			Size = UDim2.new(1, -140, 0, 16),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = C.sub,
+			Text = desc,
+		}, row)
+
+		local function stepButton(text, xOffset, callback)
+			local b = new("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, xOffset, 0.5, 0),
+				Size = UDim2.fromOffset(32, 32),
+				BackgroundColor3 = C.soft,
+				AutoButtonColor = false,
+				TextColor3 = C.text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 18,
+				Text = text,
+			}, row)
+			round(b, 10)
+			b.Activated:Connect(callback)
+			addPress(b, 10)
+			return b
+		end
+		stepButton("-", -88, onMinus)
+		stepButton("+", -12, onPlus)
+		local valueLabel = new("TextLabel", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -44, 0.5, 0),
+			Size = UDim2.fromOffset(44, 32),
+			BackgroundTransparency = 1,
 			Font = Enum.Font.GothamBold,
-			TextSize = 18,
-			Text = text,
-		}, stepCard)
-		round(b, 10)
-		addPress(b, 10)
-		return b
+			TextSize = 15,
+			TextColor3 = C.text,
+			Text = getText(),
+		}, row)
+
+		rows[#rows + 1] = {
+			refresh = function()
+				valueLabel.Text = getText()
+				local transparency = isDim() and 0.5 or 0
+				titleLabel.TextTransparency = transparency
+				descLabel.TextTransparency = transparency
+				valueLabel.TextTransparency = transparency
+			end,
+		}
 	end
-	local minusBtn = stepButton("-", -88)
-	local plusBtn = stepButton("+", -12)
-	local levelLabel = new("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -50, 0.5, 0),
-		Size = UDim2.fromOffset(34, 32),
-		BackgroundTransparency = 1,
-		Font = Enum.Font.GothamBold,
-		TextSize = 16,
-		TextColor3 = C.text,
-		Text = tostring(qualityLevel),
-	}, stepCard)
-	minusBtn.Activated:Connect(function()
+
+	makeStepperRow("Level grafis", "1 = paling ringan", function()
+		return tostring(qualityLevel)
+	end, function()
 		setQualityLevel(qualityLevel - 1)
-	end)
-	plusBtn.Activated:Connect(function()
+	end, function()
 		setQualityLevel(qualityLevel + 1)
+	end, function()
+		return not eff("quality")
 	end)
-	rows[#rows + 1] = {
-		refresh = function()
-			levelLabel.Text = tostring(qualityLevel)
-			local transparency = eff("quality") and 0 or 0.5
-			stepTitle.TextTransparency = transparency
-			stepDesc.TextTransparency = transparency
-			levelLabel.TextTransparency = transparency
-		end,
-	}
 
 	-- Kategori + baris fitur
 	local function sectionHeader(text)
@@ -1371,6 +1477,18 @@ local function buildUI()
 		end
 		makeToggleRow(f)
 	end
+
+	-- Tampilan
+	sectionHeader("Tampilan")
+	makeStepperRow("Ukuran UI", "Skala tampilan panel", function()
+		return uiScalePct .. "%"
+	end, function()
+		setUiScale(uiScalePct - 10)
+	end, function()
+		setUiScale(uiScalePct + 10)
+	end, function()
+		return false
+	end)
 
 	-- =====================================================
 	-- Halaman Statistik
@@ -1616,6 +1734,44 @@ local function buildUI()
 		Text = "-",
 	}, eventCard)
 
+	-- Log error (tampil hanya jika ada error)
+	local logCard = makeCard(statsPage, {
+		LayoutOrder = 6,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Visible = false,
+	})
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 12),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 14),
+	}, logCard)
+	new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, logCard)
+	new("TextLabel", {
+		LayoutOrder = 1,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.bad,
+		Text = "Log error",
+	}, logCard)
+	local logLabel = new("TextLabel", {
+		LayoutOrder = 2,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextColor3 = C.sub,
+		Text = "",
+	}, logCard)
+
 	local function updateStats(fps, ping)
 		-- Grafik
 		local count = #fpsHistory
@@ -1646,7 +1802,9 @@ local function buildUI()
 		fpsPillText.Text = label
 		fpsPillText.TextColor3 = color
 
-		if fps < 30 then
+		if saverOn then
+			fpsHint.Text = "Hemat daya aktif: render 3D mati"
+		elseif fps < 30 then
 			fpsHint.Text = "HP berat: turunkan level grafis"
 		elseif ping and ping > 200 then
 			fpsHint.Text = "Ping tinggi: cek koneksi"
@@ -1672,6 +1830,14 @@ local function buildUI()
 		statValues.errors.TextColor3 = totalErrors > 0 and C.bad or C.text
 		statValues.screen.Text = ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y)
 		eventLabel.Text = lastEvent
+
+		-- Log error
+		if #errorLog > 0 then
+			logCard.Visible = true
+			logLabel.Text = table.concat(errorLog, "\n")
+		else
+			logCard.Visible = false
+		end
 	end
 
 	-- =====================================================
@@ -1799,41 +1965,82 @@ local function buildUI()
 
 	infoCard("Cara pakai", "Ketuk kartu untuk menyalakan atau mematikan fitur. Mematikan fitur "
 		.. "mengembalikan nilai aslinya. Tombol bulat bisa digeser ke mana saja, ketuk sekali untuk "
-		.. "membuka atau menutup panel.")
+		.. "membuka atau menutup panel. Tombol memudar sendiri saat tidak dipakai.")
 	infoCard("Preset", "Hemat: semua pengurangan aktif, grafis level 1. "
 		.. "Seimbang: visual lebih bagus, tetap ringan, grafis level 3. "
 		.. "Cantik: hampir semua pengurangan mati, grafis level 8. "
-		.. "Preset yang sedang berlaku diberi garis biru. Preset tidak pernah mengaktifkan "
-		.. "penghapusan tekstur PBR.")
+		.. "Preset yang sedang berlaku diberi garis biru dan namanya tampil di kartu status; "
+		.. "jika pengaturan diubah manual, namanya menjadi Kustom.")
 	infoCard("Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
 		.. "FPS normal tapi ping di atas 200 ms berarti koneksi bermasalah. "
 		.. "Lihat grafik dan angkanya di tab Statistik.")
+	infoCard("Hemat daya", "Mematikan render 3D sehingga layar menjadi hitam, tetapi panel ini tetap "
+		.. "tampil. Cocok saat AFK untuk menghemat baterai dan mengurangi panas. Matikan saklarnya "
+		.. "untuk kembali. Jika layar tidak menjadi hitam, fitur ini dibatasi oleh game atau Roblox.")
 	infoCard("Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
 		.. "atau isi ExcludeNames di bagian CONFIG pada script.")
 	infoCard("Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
-		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik.")
-	infoCard("Baru di v" .. VERSION, "Tampilan baru dengan palet navy dan biru, kartu status, preset "
-		.. "berupa kartu, saklar modern, statistik dengan FPS besar dan grafik lebih luas, serta "
-		.. "animasi halus.")
+		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik. Jika ada error, "
+		.. "lihat Log error di tab Statistik.")
+	infoCard("Baru di v" .. VERSION, "Hemat daya, log error di dalam UI, kotak pesan jika UI gagal "
+		.. "dibuat, nama preset di kartu status, tombol yang memudar, dan pengatur ukuran UI.")
 
 	-- =====================================================
-	-- Posisi panel, meter, buka/tutup
+	-- Posisi panel, ukuran, meter, buka/tutup
 	-- =====================================================
-	local function placePanel()
+	placePanel = function()
 		local screen = gui.AbsoluteSize
-		local pw = math.min(330, screen.X - 16)
-		local ph = math.min(440, screen.Y - 16)
+		local s = uiScalePct / 100
+		local pw = math.min(330, (screen.X - 16) / s)
+		local ph = math.min(440, (screen.Y - 16) / s)
 		panel.Size = UDim2.fromOffset(pw, ph)
+		local spw, sph = pw * s, ph * s -- ukuran setelah diskala
 		local bx, by = openBtn.AbsolutePosition.X, openBtn.AbsolutePosition.Y
 		local bw, bh = openBtn.AbsoluteSize.X, openBtn.AbsoluteSize.Y
 		local x = bx + bw + 8
-		if x + pw > screen.X - 8 then
-			x = bx - pw - 8
+		if x + spw > screen.X - 8 then
+			x = bx - spw - 8
 		end
-		x = math.clamp(x, 8, math.max(8, screen.X - pw - 8))
-		local y = math.clamp(by + bh / 2 - ph / 2, 8, math.max(8, screen.Y - ph - 8))
-		panel.Position = UDim2.fromOffset(x + pw / 2, y + ph / 2) -- AnchorPoint di tengah
+		x = math.clamp(x, 8, math.max(8, screen.X - spw - 8))
+		local y = math.clamp(by + bh / 2 - sph / 2, 8, math.max(8, screen.Y - sph - 8))
+		panel.Position = UDim2.fromOffset(x + spw / 2, y + sph / 2) -- AnchorPoint di tengah
+	end
+
+	setUiScale = function(pct)
+		pct = math.clamp(pct, 80, 120)
+		if pct == uiScalePct then
+			return
+		end
+		uiScalePct = pct
+		panelScale.Scale = pct / 100
+		if panel.Visible then
+			placePanel()
+		end
+		refreshUI()
+	end
+
+	-- Tombol memudar saat tidak dipakai
+	local fadeToken = 0
+	local function setButtonFaded(faded)
+		local t = faded and 0.55 or 0
+		tween(openBtn, TWEEN_UI, { ImageTransparency = t })
+		tween(openFallback, TWEEN_UI, { TextTransparency = t })
+		tween(openDot, TWEEN_UI, { BackgroundTransparency = t })
+		tween(openDotStroke, TWEEN_UI, { Transparency = t })
+	end
+	local function wakeButton()
+		fadeToken += 1
+		setButtonFaded(false)
+		if not CONFIG.FadeButton then
+			return
+		end
+		local token = fadeToken
+		task.delay(CONFIG.FadeDelay, function()
+			if token == fadeToken and not panel.Visible then
+				setButtonFaded(true)
+			end
+		end)
 	end
 
 	-- Meter FPS dan ping: hanya berjalan saat panel terbuka
@@ -1878,14 +2085,18 @@ local function buildUI()
 
 	local function setPanelVisible(visible)
 		if visible then
+			fadeToken += 1
+			setButtonFaded(false)
 			placePanel()
-			panelScale.Scale = 0.94
+			local target = uiScalePct / 100
+			panelScale.Scale = target * 0.94
 			panel.Visible = true
-			tween(panelScale, TWEEN_UI, { Scale = 1 })
+			tween(panelScale, TWEEN_UI, { Scale = target })
 			startMeter()
 		else
 			panel.Visible = false
 			stopMeter()
+			wakeButton()
 		end
 	end
 
@@ -1894,7 +2105,7 @@ local function buildUI()
 	end)
 
 	-- Tombol buka: geser untuk memindahkan, ketuk untuk buka/tutup
-	local function makeDraggable(btn, onTap)
+	local function makeDraggable(btn, onTap, onPress)
 		local pressed = false
 		btn.InputBegan:Connect(function(input)
 			local inputType = input.UserInputType
@@ -1905,6 +2116,7 @@ local function buildUI()
 				return
 			end
 			pressed = true
+			onPress()
 
 			local moved = false
 			local startX, startY = input.Position.X, input.Position.Y
@@ -1948,6 +2160,8 @@ local function buildUI()
 					)
 					if panel.Visible then
 						placePanel()
+					else
+						wakeButton()
 					end
 				else
 					onTap()
@@ -1958,11 +2172,15 @@ local function buildUI()
 
 	makeDraggable(openBtn, function()
 		setPanelVisible(not panel.Visible)
+	end, function()
+		fadeToken += 1
+		setButtonFaded(false)
 	end)
 
 	showTab("features", false)
 	refreshUI(true)
 	gui.Parent = playerGui
+	wakeButton()
 end
 
 -- ---------- Jalankan ----------
@@ -1972,6 +2190,7 @@ if CONFIG.ShowUI then
 	local okUI, errUI = pcall(buildUI)
 	if not okUI then
 		warn("[MobileOptimizer] UI gagal dibuat: " .. tostring(errUI))
+		showFatalNotice(errUI)
 	end
 end
 
