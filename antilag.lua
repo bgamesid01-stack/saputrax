@@ -1,4 +1,3 @@
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
@@ -30,11 +29,12 @@ local CONFIG = {
 	-- Keadaan awal tiap fitur (bisa diubah lewat UI saat bermain)
 	Defaults = {
 		quality = true,   -- grafis ke level yang dipilih
-		shadows = true,   -- matikan shadow
+		shadows = true,   -- matikan shadow (termasuk shadow milik lampu)
 		lighting = true,  -- matikan fog dan pantulan lingkungan
 		terrain = true,   -- air dan dekorasi terrain disederhanakan
 		post = true,      -- Bloom, Blur, SunRays, DepthOfField, ColorCorrection, Clouds, Atmosphere
 		particles = true, -- Particle, Trail, Smoke, Fire, Sparkles, Beam, Highlight
+		lights = false,   -- matikan PointLight, SpotLight, SurfaceLight
 		materials = true, -- part jadi SmoothPlastic, tanpa reflectance
 		mesh = true,      -- RenderFidelity = Performance
 		hide = true,      -- part tembus (CanCollide=false) jadi transparan
@@ -53,7 +53,7 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.3.10"
+local VERSION = "1.4.0"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
@@ -72,6 +72,12 @@ if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+local localPlayer = Players.LocalPlayer
+if not localPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	localPlayer = Players.LocalPlayer
+end
+
 -- ---------- Daftar fitur ----------
 local G_VISUAL, G_OBJECT, G_OTHER = "Grafis & cahaya", "Objek", "Lainnya"
 
@@ -82,6 +88,7 @@ local FEATURES = {
 	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",          desc = "Air datar, tanpa rumput",            objects = false },
 	{ key = "post",      group = G_VISUAL, label = "Efek layar & atmosfer",  desc = "Bloom, blur, awan, atmosfer",        objects = true },
 	{ key = "particles", group = G_OBJECT, label = "Particle & efek",        desc = "Particle, trail, beam, highlight",   objects = true },
+	{ key = "lights",    group = G_OBJECT, label = "Lampu dinamis",          desc = "Matikan PointLight dan SpotLight",   objects = true },
 	{ key = "materials", group = G_OBJECT, label = "Material polos",         desc = "Tanpa pantulan material",            objects = true },
 	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",            desc = "Detail mesh diturunkan",             objects = true },
 	{ key = "hide",      group = G_OBJECT, label = "Part tembus transparan", desc = "Part tanpa tabrakan disembunyikan",  objects = true },
@@ -100,7 +107,7 @@ local PRESETS = {
 		level = 1,
 		flags = {
 			quality = true, shadows = true, lighting = true, terrain = true, post = true,
-			particles = true, materials = true, mesh = true, hide = true, decals = true,
+			particles = true, lights = true, materials = true, mesh = true, hide = true, decals = true,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
@@ -109,7 +116,7 @@ local PRESETS = {
 		level = 3,
 		flags = {
 			quality = true, shadows = true, lighting = true, terrain = true, post = true,
-			particles = true, materials = false, mesh = true, hide = false, decals = false,
+			particles = true, lights = false, materials = false, mesh = true, hide = false, decals = false,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
@@ -118,16 +125,18 @@ local PRESETS = {
 		level = 8,
 		flags = {
 			quality = true, shadows = false, lighting = false, terrain = false, post = false,
-			particles = false, materials = false, mesh = false, hide = false, decals = false,
+			particles = false, lights = false, materials = false, mesh = false, hide = false, decals = false,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
 }
 
 local OBJECT_FEATURE = {}
+local LABEL_OF = {}
 local flags = {}
 for _, f in ipairs(FEATURES) do
 	OBJECT_FEATURE[f.key] = f.objects
+	LABEL_OF[f.key] = f.label
 	flags[f.key] = CONFIG.Defaults[f.key] == true
 end
 
@@ -329,6 +338,28 @@ local PARTICLES = {
 	Highlight = true,
 }
 
+local LIGHTS = {
+	PointLight = true,
+	SpotLight = true,
+	SurfaceLight = true,
+}
+
+-- Kelas mesh yang punya properti RenderFidelity
+local MESHLIKE = {
+	MeshPart = true,
+	UnionOperation = true,
+	IntersectOperation = true,
+}
+
+local SPECIAL = {
+	Atmosphere = true,
+	BillboardGui = true,
+	SurfaceAppearance = true,
+	Decal = true,
+	Texture = true,
+	Humanoid = true,
+}
+
 local excludeNames = {}
 for _, name in ipairs(CONFIG.ExcludeNames) do
 	excludeNames[name] = true
@@ -360,24 +391,29 @@ local function isInCharacter(obj)
 	return false
 end
 
+-- Part yang punya ClickDetector atau ProximityPrompt tidak ikut disembunyikan
+local function isInteractive(part)
+	return part:FindFirstChildOfClass("ClickDetector") ~= nil
+		or part:FindFirstChildOfClass("ProximityPrompt") ~= nil
+end
+
+-- Hasil dicache per ClassName supaya IsA tidak dipanggil berulang
+local relevantCache = {}
 local function isRelevant(obj)
 	local cls = obj.ClassName
-	if PARTICLES[cls] or POST_EFFECTS[cls] then
-		return true
+	local cached = relevantCache[cls]
+	if cached == nil then
+		cached = PARTICLES[cls] or POST_EFFECTS[cls] or LIGHTS[cls] or SPECIAL[cls]
+			or (cls ~= "Terrain" and obj:IsA("BasePart")) or false
+		relevantCache[cls] = cached
 	end
-	if cls == "Atmosphere" or cls == "BillboardGui" or cls == "SurfaceAppearance"
-		or cls == "Decal" or cls == "Texture" or cls == "Humanoid" then
-		return true
-	end
-	return cls ~= "Terrain" and obj:IsA("BasePart")
+	return cached
 end
 
 --[[
-  Nilai asli disimpan sebagai Attribute di objek itu sendiri:
-    MO_<NamaProperti> = nilai asli
-    MO_touched        = penanda bahwa objek pernah diubah
-  Attribute ikut hidup dan mati bersama objeknya. Perubahan Attribute di
-  client tidak direplikasi ke server.
+  Nilai asli disimpan di tabel weak-key (saved[obj][NamaProperti]), bukan
+  Attribute: lebih cepat, tidak menyentuh objek game, dan tetap hilang
+  otomatis bersama objeknya.
 
   wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue
                    (pertama kali, atau game mengubahnya), simpan nilai saat
@@ -385,50 +421,29 @@ end
   wantOn = false : kembalikan nilai asli, hanya jika nilai saat ini masih
                    newValue (belum diubah game).
 ]]
-local MARK = "MO_touched"
+local saved = setmetatable({}, { __mode = "k" })
 
-local ATTR = setmetatable({}, {
-	__index = function(t, key)
-		local name = "MO_" .. key
-		t[key] = name
-		return name
-	end,
-})
-
--- Attribute tidak mendukung Enum, jadi disimpan sebagai nama (string)
-local ENUM_OF = {
-	Material = Enum.Material,
-	RenderFidelity = Enum.RenderFidelity,
-	DisplayDistanceType = Enum.HumanoidDisplayDistanceType,
-}
-
-local function setProp(obj, key, wantOn, newValue, touched)
-	local attr = ATTR[key]
+local function setProp(obj, key, wantOn, newValue)
 	if wantOn then
 		local cur = obj[key]
 		if cur ~= newValue then
-			if ENUM_OF[key] then
-				obj:SetAttribute(attr, cur.Name)
-			elseif cur == math.huge then
-				obj:SetAttribute(attr, "inf") -- tak terhingga disimpan sebagai teks
-			else
-				obj:SetAttribute(attr, cur)
+			local store = saved[obj]
+			if not store then
+				store = {}
+				saved[obj] = store
 			end
-			obj:SetAttribute(MARK, true)
+			store[key] = cur
 			obj[key] = newValue
 		end
-	elseif touched then
-		local old = obj:GetAttribute(attr)
-		if old ~= nil then
-			obj:SetAttribute(attr, nil)
-			if obj[key] == newValue then
-				local enumType = ENUM_OF[key]
-				if enumType then
-					old = enumType[old]
-				elseif old == "inf" then
-					old = math.huge
+	else
+		local store = saved[obj]
+		if store then
+			local old = store[key]
+			if old ~= nil then
+				store[key] = nil
+				if obj[key] == newValue then
+					obj[key] = old
 				end
-				obj[key] = old
 			end
 		end
 	end
@@ -438,47 +453,50 @@ end
 local function sync(obj)
 	local cls = obj.ClassName
 	local excluded = active and isExcluded(obj)
-	local touched = obj:GetAttribute(MARK) == true
 
 	if cls == "Atmosphere" then
 		local on = eff("post") and not excluded
-		setProp(obj, "Density", on, 0, touched)
-		setProp(obj, "Haze", on, 0, touched)
+		setProp(obj, "Density", on, 0)
+		setProp(obj, "Haze", on, 0)
 	elseif POST_EFFECTS[cls] then
-		setProp(obj, "Enabled", eff("post") and not excluded, false, touched)
+		setProp(obj, "Enabled", eff("post") and not excluded, false)
 	elseif PARTICLES[cls] then
-		setProp(obj, "Enabled", eff("particles") and not excluded, false, touched)
+		setProp(obj, "Enabled", eff("particles") and not excluded, false)
+	elseif LIGHTS[cls] then
+		setProp(obj, "Enabled", eff("lights") and not excluded, false)
+		setProp(obj, "Shadows", eff("shadows") and not excluded, false)
 	elseif cls == "BillboardGui" then
 		-- Hanya batasi yang jaraknya lebih jauh dari batas (>= agar stabil
 		-- setelah nilai kita sendiri terpasang)
 		local cap = CONFIG.BillboardMaxDistance
 		local want = eff("ui3d") and not excluded and obj.MaxDistance >= cap
-		setProp(obj, "MaxDistance", want, cap, touched)
+		setProp(obj, "MaxDistance", want, cap)
 	elseif cls == "Decal" or cls == "Texture" then
 		local hideDecal = eff("decals") and not excluded and not isInCharacter(obj)
-		setProp(obj, "Transparency", hideDecal, 1, touched)
+		setProp(obj, "Transparency", hideDecal, 1)
 	elseif cls == "Humanoid" then
 		setProp(obj, "DisplayDistanceType", eff("nametag") and not excluded,
-			Enum.HumanoidDisplayDistanceType.None, touched)
+			Enum.HumanoidDisplayDistanceType.None)
 	elseif cls == "SurfaceAppearance" then
 		if eff("pbr") and not excluded then
 			obj:Destroy()
 		end
 	else
 		local allowed = not excluded
-		setProp(obj, "CastShadow", eff("shadows") and allowed, false, touched)
+		setProp(obj, "CastShadow", eff("shadows") and allowed, false)
 
 		local mat = eff("materials") and allowed
-		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic, touched)
-		setProp(obj, "Reflectance", mat, 0, touched)
+		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic)
+		setProp(obj, "Reflectance", mat, 0)
 
-		local hide = eff("hide") and allowed and not obj.CanCollide and not isInCharacter(obj)
-		setProp(obj, "Transparency", hide, 1, touched)
+		local hide = eff("hide") and allowed and not obj.CanCollide
+			and not isInCharacter(obj) and not isInteractive(obj)
+		setProp(obj, "Transparency", hide, 1)
 
 		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
 		-- memutus langkah lain
-		if cls == "MeshPart" then
-			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance, touched)
+		if MESHLIKE[cls] then
+			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance)
 		end
 	end
 end
@@ -510,7 +528,8 @@ local function step(dt)
 		local obj = queue[head]
 		queue[head] = nil
 		head += 1
-		if obj and processed[obj] ~= version and isRelevant(obj) then
+		-- obj.Parent: lewati objek yang sudah dihapus dari game saat menunggu antrean
+		if obj and obj.Parent and processed[obj] ~= version and isRelevant(obj) then
 			processed[obj] = version
 			local success, err = pcall(sync, obj)
 			batchCount += 1
@@ -603,8 +622,10 @@ end
 local function onToggle(key)
 	if key then
 		flags[key] = not flags[key]
+		lastEvent = LABEL_OF[key] .. (flags[key] and " dinyalakan" or " dimatikan")
 	else
 		active = not active
+		lastEvent = active and "Optimizer diaktifkan" or "Optimizer dinonaktifkan"
 	end
 	applyGlobal()
 	refreshUI()
@@ -621,6 +642,7 @@ local function setQualityLevel(n)
 	restoreQuality() -- kembalikan dulu dengan target lama
 	qualityLevel = n
 	qualityTarget = resolveQuality(n)
+	lastEvent = "Level grafis diubah ke " .. n
 	applyGlobal()
 	refreshUI()
 end
@@ -677,7 +699,7 @@ local function readPing()
 		return value
 	end
 	local ok2, p = pcall(function()
-		return Players.LocalPlayer:GetNetworkPing() * 1000
+		return localPlayer:GetNetworkPing() * 1000
 	end)
 	if ok2 and type(p) == "number" then
 		return p
@@ -848,7 +870,7 @@ end
 -- tanpa membuka Output)
 local function showFatalNotice(message)
 	pcall(function()
-		local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui", 5)
+		local playerGui = localPlayer:WaitForChild("PlayerGui", 5)
 		if not playerGui then
 			return
 		end
@@ -894,7 +916,7 @@ local function showFatalNotice(message)
 end
 
 local function buildUI()
-	local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 	local oldGui = playerGui:FindFirstChild("MobileOptimizerUI")
 	if oldGui then
@@ -908,6 +930,7 @@ local function buildUI()
 		ResetOnSpawn = false,
 		DisplayOrder = 50,
 		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
 
 	local imageUrl = "rbxassetid://" .. tostring(CONFIG.ButtonImageId)
@@ -1155,6 +1178,8 @@ local function buildUI()
 
 	local pages = {}
 	local currentTab = "features"
+	local lastFps, lastPing = nil, nil
+	local refreshStatsNow = function() end -- diisi setelah updateStats dibuat
 
 	local function makePage(name)
 		local page = new("ScrollingFrame", {
@@ -1199,6 +1224,9 @@ local function buildUI()
 					indicator.Position = pos
 				end
 			end
+		end
+		if name == "stats" then
+			refreshStatsNow() -- langsung isi data, tidak menunggu tik berikutnya
 		end
 	end
 
@@ -1840,6 +1868,12 @@ local function buildUI()
 		end
 	end
 
+	refreshStatsNow = function()
+		if lastFps then
+			updateStats(lastFps, lastPing)
+		end
+	end
+
 	-- =====================================================
 	-- Halaman Info
 	-- =====================================================
@@ -1966,7 +2000,7 @@ local function buildUI()
 	infoCard("Cara pakai", "Ketuk kartu untuk menyalakan atau mematikan fitur. Mematikan fitur "
 		.. "mengembalikan nilai aslinya. Tombol bulat bisa digeser ke mana saja, ketuk sekali untuk "
 		.. "membuka atau menutup panel. Tombol memudar sendiri saat tidak dipakai.")
-	infoCard("Preset", "Hemat: semua pengurangan aktif, grafis level 1. "
+	infoCard("Preset", "Hemat: semua pengurangan aktif (termasuk lampu dinamis), grafis level 1. "
 		.. "Seimbang: visual lebih bagus, tetap ringan, grafis level 3. "
 		.. "Cantik: hampir semua pengurangan mati, grafis level 8. "
 		.. "Preset yang sedang berlaku diberi garis biru dan namanya tampil di kartu status; "
@@ -1978,17 +2012,45 @@ local function buildUI()
 		.. "tampil. Cocok saat AFK untuk menghemat baterai dan mengurangi panas. Matikan saklarnya "
 		.. "untuk kembali. Jika layar tidak menjadi hitam, fitur ini dibatasi oleh game atau Roblox.")
 	infoCard("Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
-		.. "atau isi ExcludeNames di bagian CONFIG pada script.")
+		.. "atau isi ExcludeNames di bagian CONFIG pada script. Part yang punya ClickDetector atau "
+		.. "ProximityPrompt tidak pernah disembunyikan oleh fitur part tembus.")
 	infoCard("Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
-		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik. Jika ada error, "
-		.. "lihat Log error di tab Statistik.")
-	infoCard("Baru di v" .. VERSION, "Hemat daya, log error di dalam UI, kotak pesan jika UI gagal "
-		.. "dibuat, nama preset di kartu status, tombol yang memudar, dan pengatur ukuran UI.")
+		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama). "
+		.. "Grafik FPS hanya terisi saat panel terbuka. Jika ada error, lihat Log error di tab Statistik.")
+	infoCard("Baru di v" .. VERSION, "Fitur Lampu dinamis, shadow lampu ikut dimatikan, mesh Union "
+		.. "ikut diringankan, penyimpanan nilai asli lebih cepat, tombol tidak lagi macet saat "
+		.. "sentuhan terputus, posisi tombol dirapikan saat layar berputar, tab Statistik langsung "
+		.. "terisi, dan riwayat perubahan di Peristiwa terakhir.")
 
 	-- =====================================================
 	-- Posisi panel, ukuran, meter, buka/tutup
 	-- =====================================================
+
+	-- Posisi dan ukuran tombol dihitung dari nilai Position/Size (bukan
+	-- AbsolutePosition) agar langsung akurat setelah tombol digeser
+	local function buttonRect()
+		local screen = gui.AbsoluteSize
+		local p, s = openBtn.Position, openBtn.Size
+		return p.X.Scale * screen.X + p.X.Offset,
+			p.Y.Scale * screen.Y + p.Y.Offset,
+			s.X.Offset,
+			s.Y.Offset
+	end
+
+	-- Jaga agar tombol selalu berada di dalam layar
+	local function clampButton()
+		local screen = gui.AbsoluteSize
+		if screen.X <= 0 or screen.Y <= 0 then
+			return
+		end
+		local x, y, w, h = buttonRect()
+		openBtn.Position = UDim2.fromOffset(
+			math.clamp(x, 0, math.max(0, screen.X - w)),
+			math.clamp(y, 0, math.max(0, screen.Y - h))
+		)
+	end
+
 	placePanel = function()
 		local screen = gui.AbsoluteSize
 		local s = uiScalePct / 100
@@ -1996,8 +2058,7 @@ local function buildUI()
 		local ph = math.min(440, (screen.Y - 16) / s)
 		panel.Size = UDim2.fromOffset(pw, ph)
 		local spw, sph = pw * s, ph * s -- ukuran setelah diskala
-		local bx, by = openBtn.AbsolutePosition.X, openBtn.AbsolutePosition.Y
-		local bw, bh = openBtn.AbsoluteSize.X, openBtn.AbsoluteSize.Y
+		local bx, by, bw, bh = buttonRect()
 		local x = bx + bw + 8
 		if x + spw > screen.X - 8 then
 			x = bx - spw - 8
@@ -2059,6 +2120,7 @@ local function buildUI()
 			local fps = frames / acc
 			frames, acc = 0, 0
 			local ping = readPing()
+			lastFps, lastPing = fps, ping
 
 			fpsHistory[#fpsHistory + 1] = fps
 			if #fpsHistory > HISTORY then
@@ -2119,45 +2181,30 @@ local function buildUI()
 			onPress()
 
 			local moved = false
+			local finished = false
 			local startX, startY = input.Position.X, input.Position.Y
 			local basePos = btn.Position
-			local curDx, curDy = 0, 0
-			local moveConn, endConn
+			local moveConn, endConn, endedConn
 
-			moveConn = UIS.InputChanged:Connect(function(changed)
-				if changed ~= input and changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+			-- Dipanggil sekali saat sentuhan selesai, dari salah satu sinyal
+			-- (Changed atau InputEnded) supaya tombol tidak macet
+			local function finish()
+				if finished then
 					return
 				end
-				curDx = changed.Position.X - startX
-				curDy = changed.Position.Y - startY
-				if not moved and (curDx * curDx + curDy * curDy) > 64 then
-					moved = true
+				finished = true
+				if moveConn then
+					moveConn:Disconnect()
 				end
-				if moved then
-					btn.Position = UDim2.new(
-						basePos.X.Scale, basePos.X.Offset + curDx,
-						basePos.Y.Scale, basePos.Y.Offset + curDy
-					)
+				if endConn then
+					endConn:Disconnect()
 				end
-			end)
-
-			endConn = input.Changed:Connect(function()
-				if input.UserInputState ~= Enum.UserInputState.End then
-					return
+				if endedConn then
+					endedConn:Disconnect()
 				end
-				endConn:Disconnect()
-				moveConn:Disconnect()
 				pressed = false
 				if moved then
-					-- Rapikan: pastikan tombol tetap di dalam layar
-					local screen = gui.AbsoluteSize
-					local w, h = btn.Size.X.Offset, btn.Size.Y.Offset
-					local x = basePos.X.Scale * screen.X + basePos.X.Offset + curDx
-					local y = basePos.Y.Scale * screen.Y + basePos.Y.Offset + curDy
-					btn.Position = UDim2.fromOffset(
-						math.clamp(x, 0, math.max(0, screen.X - w)),
-						math.clamp(y, 0, math.max(0, screen.Y - h))
-					)
+					clampButton() -- rapikan: pastikan tombol tetap di dalam layar
 					if panel.Visible then
 						placePanel()
 					else
@@ -2165,6 +2212,34 @@ local function buildUI()
 					end
 				else
 					onTap()
+				end
+			end
+
+			moveConn = UIS.InputChanged:Connect(function(changed)
+				if changed ~= input and changed.UserInputType ~= Enum.UserInputType.MouseMovement then
+					return
+				end
+				local dx = changed.Position.X - startX
+				local dy = changed.Position.Y - startY
+				if not moved and (dx * dx + dy * dy) > 64 then
+					moved = true
+				end
+				if moved then
+					btn.Position = UDim2.new(
+						basePos.X.Scale, basePos.X.Offset + dx,
+						basePos.Y.Scale, basePos.Y.Offset + dy
+					)
+				end
+			end)
+
+			endConn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					finish()
+				end
+			end)
+			endedConn = UIS.InputEnded:Connect(function(ended)
+				if ended == input then
+					finish()
 				end
 			end)
 		end)
@@ -2181,6 +2256,14 @@ local function buildUI()
 	refreshUI(true)
 	gui.Parent = playerGui
 	wakeButton()
+
+	-- Layar berubah ukuran (rotasi, split screen): rapikan tombol dan panel
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		clampButton()
+		if panel.Visible then
+			placePanel()
+		end
+	end)
 end
 
 -- ---------- Jalankan ----------
