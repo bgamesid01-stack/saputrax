@@ -16,8 +16,8 @@ local CONFIG = {
 	FadeButton = true,          -- tombol memudar saat tidak dipakai
 	FadeDelay = 3,              -- detik sebelum tombol memudar
 	UIScalePercent = 100,       -- ukuran UI awal, 80 sampai 120
-	QualityLevel = 1,           -- level grafis awal, 1 (paling ringan) sampai 10
-	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms)
+	QualityLevel = 3,           -- level grafis awal, 1 (paling ringan) sampai 10
+	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms), dicek setelah tiap objek
 	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
 	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
 	AutoFpsThreshold = 25,      -- mode otomatis aktif jika FPS di bawah angka ini
@@ -32,17 +32,17 @@ local CONFIG = {
 		shadows = true,   -- matikan shadow (termasuk shadow milik lampu)
 		lighting = true,  -- matikan fog dan pantulan lingkungan
 		terrain = true,   -- air dan dekorasi terrain disederhanakan
-		post = true,      -- Bloom, Blur, SunRays, DepthOfField, ColorCorrection, Clouds, Atmosphere
+		post = true,      -- Bloom, Blur, SunRays, DepthOfField, Clouds, Atmosphere
 		particles = true, -- Particle, Trail, Smoke, Fire, Sparkles, Beam, Highlight
 		lights = false,   -- matikan PointLight, SpotLight, SurfaceLight
-		materials = true, -- part jadi SmoothPlastic, tanpa reflectance
+		materials = false, -- part jadi SmoothPlastic, tanpa reflectance
 		mesh = true,      -- RenderFidelity = Performance
-		hide = true,      -- part tembus (CanCollide=false) jadi transparan
+		hide = false,     -- part tembus (CanCollide=false) jadi transparan
 		decals = false,   -- decal dan texture disembunyikan
 		ui3d = true,      -- BillboardGui jauh tidak digambar
 		nametag = false,  -- nama dan bar HP karakter disembunyikan
 		coregui = false,  -- matikan chat dan player list bawaan
-		pbr = false,      -- hapus tekstur PBR (PERMANEN sampai masuk ulang)
+		pbr = false,      -- lepas tekstur PBR (bisa dikembalikan dengan mematikan saklar)
 		saver = false,    -- hemat daya: render 3D dimatikan (layar hitam)
 		auto = false,     -- pindah ke preset Hemat jika FPS rendah terus
 	},
@@ -50,10 +50,13 @@ local CONFIG = {
 	-- Pengecualian
 	ExcludeTag = "NoOptimize",
 	ExcludeNames = {},          -- contoh: {"Grass", "Flower", "Door"}
+	HideMaxSize = 20,           -- part tembus lebih besar dari ini (stud) tidak disembunyikan; 0 = tanpa batas
+	HideExcludeTag = "NoHide",  -- Tag atau Attribute: objek ini (dan isinya) tidak ikut disembunyikan
+	HideExcludeNames = {},      -- nama objek yang tidak disembunyikan, contoh: {"Sign", "Waterfall"}
 }
 -- ===========================================
 
-local VERSION = "1.4.0"
+local VERSION = "1.4.2"
 
 local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
 if not isMobile and not CONFIG.ForceOnAllDevices then
@@ -96,7 +99,7 @@ local FEATURES = {
 	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",         desc = "Label 3D jauh tidak digambar",       objects = true },
 	{ key = "nametag",   group = G_OBJECT, label = "Nama & bar HP",          desc = "Sembunyikan nama di atas kepala",    objects = true },
 	{ key = "coregui",   group = G_OTHER,  label = "Chat & player list",     desc = "Matikan chat dan daftar pemain",     objects = false },
-	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",            desc = "Hapus tekstur PBR (permanen)",       objects = true, warn = true },
+	{ key = "pbr",       group = G_OTHER,  label = "Tekstur PBR",            desc = "Lepas tekstur PBR (bisa kembali)",   objects = true },
 	{ key = "saver",     group = G_OTHER,  label = "Hemat daya",             desc = "Layar 3D mati, UI tetap tampil",     objects = false, warn = true },
 	{ key = "auto",      group = G_OTHER,  label = "Mode otomatis",          desc = "Preset Hemat jika FPS rendah",       objects = false },
 }
@@ -208,7 +211,10 @@ local function syncGlobal(id, inst, prop, on, newValue)
 	end
 end
 
+local lastSelfQuality = 0 -- waktu terakhir kita sendiri mengubah level grafis
+
 local function restoreQuality()
+	lastSelfQuality = os.clock()
 	syncGlobal("quality", settings().Rendering, "QualityLevel", false, qualityTarget)
 end
 
@@ -250,6 +256,10 @@ end
 
 -- Mode otomatis: pantau FPS, pindah ke preset Hemat sekali jika terus rendah
 local applyPreset -- diisi di bagian aksi UI
+local onAutoLow -- diisi di bagian aksi UI
+-- Koneksi pemroses antrean; mode otomatis memakainya untuk tahu kapan
+-- optimizer sedang bekerja (FPS saat itu tidak mewakili)
+local connection = nil
 local autoConn = nil
 
 local function stopAuto()
@@ -263,27 +273,34 @@ local function startAuto()
 	if autoConn then
 		return
 	end
-	local frames, acc, windows, low = 0, 0, 0, 0
+	local frames, acc, windows, low, maxDt, busy = 0, 0, 0, 0, 0, false
 	autoConn = RunService.Heartbeat:Connect(function(dt)
 		frames += 1
 		acc += dt
+		if dt > maxDt then
+			maxDt = dt
+		end
+		if connection then
+			busy = true -- optimizer sedang memproses objek, FPS saat ini tidak mewakili
+		end
 		if acc < 5 then
 			return
 		end
 		local fps = frames / acc
-		frames, acc = 0, 0
+		-- Jendela dilewati jika optimizer sedang bekerja atau game sempat berhenti
+		-- lama (misalnya aplikasi di background)
+		local skip = busy or maxDt > 1
+		frames, acc, maxDt, busy = 0, 0, 0, false
 		windows += 1
-		if windows == 1 then
-			return -- abaikan 5 detik pertama (game masih memuat)
+		if windows == 1 or skip then
+			return -- jendela pertama diabaikan (game masih memuat)
 		end
 		if fps < CONFIG.AutoFpsThreshold then
 			low += 1
 			if low >= 2 then
 				stopAuto()
-				flags.auto = false
-				lastEvent = ("Otomatis: preset Hemat aktif (FPS %d)"):format(math.floor(fps + 0.5))
-				if applyPreset then
-					applyPreset(PRESETS[1])
+				if onAutoLow then
+					onAutoLow(fps)
 				end
 			end
 		else
@@ -292,7 +309,29 @@ local function startAuto()
 	end)
 end
 
+-- Tekstur PBR: SurfaceAppearance dilepas dari part-nya (bukan dihapus) supaya
+-- bisa dipasang kembali. Nilai tabel bersifat weak: jika part-nya sudah hilang,
+-- catatannya ikut hilang.
+local pbrRemoved = setmetatable({}, { __mode = "v" })
+
+local function removePBR(sa)
+	local parent = sa.Parent
+	if parent then
+		pbrRemoved[sa] = parent
+		sa.Parent = nil
+	end
+end
+
+local function restorePBR()
+	for sa, parent in pairs(pbrRemoved) do
+		pbrRemoved[sa] = nil
+		pcall(function()
+			sa.Parent = parent
+		end)
+	end
+end
 local function applyGlobal()
+	lastSelfQuality = os.clock()
 	syncGlobal("quality", settings().Rendering, "QualityLevel", eff("quality"), qualityTarget)
 	syncGlobal("shadows", Lighting, "GlobalShadows", eff("shadows"), false)
 
@@ -311,6 +350,10 @@ local function applyGlobal()
 	applyCoreGui()
 	applySaver()
 
+	if not eff("pbr") then
+		restorePBR()
+	end
+
 	if eff("auto") then
 		startAuto()
 	else
@@ -324,7 +367,6 @@ local POST_EFFECTS = {
 	BlurEffect = true,
 	SunRaysEffect = true,
 	DepthOfFieldEffect = true,
-	ColorCorrectionEffect = true,
 	Clouds = true,
 }
 
@@ -391,10 +433,32 @@ local function isInCharacter(obj)
 	return false
 end
 
--- Part yang punya ClickDetector atau ProximityPrompt tidak ikut disembunyikan
-local function isInteractive(part)
-	return part:FindFirstChildOfClass("ClickDetector") ~= nil
-		or part:FindFirstChildOfClass("ProximityPrompt") ~= nil
+-- Pengecualian khusus fitur "Part tembus transparan" (di luar NoOptimize dan
+-- ExcludeNames yang berlaku untuk semua fitur)
+local hideExcludeNames = {}
+for _, name in ipairs(CONFIG.HideExcludeNames) do
+	hideExcludeNames[name] = true
+end
+
+local NEVER_HIDE_CLASSES = { Seat = true, VehicleSeat = true, SpawnLocation = true }
+
+local function isHideExcluded(obj)
+	local cur = obj
+	while cur and cur ~= Workspace and cur ~= game do
+		if hideExcludeNames[cur.Name]
+			or cur:GetAttribute(CONFIG.HideExcludeTag) == true
+			or CollectionService:HasTag(cur, CONFIG.HideExcludeTag) then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+-- Part milik tool atau aksesori yang tergeletak di Workspace
+local function isWearable(obj)
+	return obj:FindFirstAncestorWhichIsA("Tool") ~= nil
+		or obj:FindFirstAncestorWhichIsA("Accoutrement") ~= nil
 end
 
 -- Hasil dicache per ClassName supaya IsA tidak dipanggil berulang
@@ -427,28 +491,65 @@ local function setProp(obj, key, wantOn, newValue)
 	if wantOn then
 		local cur = obj[key]
 		if cur ~= newValue then
+			-- Pasang dulu; nilai asli dicatat hanya jika pemasangan berhasil,
+			-- agar kegagalan tidak meninggalkan catatan yang salah
+			obj[key] = newValue
 			local store = saved[obj]
 			if not store then
 				store = {}
 				saved[obj] = store
 			end
 			store[key] = cur
-			obj[key] = newValue
 		end
 	else
 		local store = saved[obj]
 		if store then
 			local old = store[key]
 			if old ~= nil then
-				store[key] = nil
+				-- Pulihkan dulu; catatan dihapus hanya jika tidak ada error,
+				-- sehingga percobaan berikutnya masih bisa memulihkan
 				if obj[key] == newValue then
 					obj[key] = old
+				end
+				store[key] = nil
+				if next(store) == nil then
+					saved[obj] = nil -- tidak ada lagi yang perlu dipulihkan
 				end
 			end
 		end
 	end
 end
 
+-- Apakah part ini aman disembunyikan? Dicek berurutan dari yang termurah.
+local function canHide(part)
+	if NEVER_HIDE_CLASSES[part.ClassName] then
+		return false
+	end
+	-- Neon biasanya lampu, laser, atau papan: cek material aslinya
+	local store = saved[part]
+	local material = (store and store.Material) or part.Material
+	if material == Enum.Material.Neon then
+		return false
+	end
+	-- Part besar biasanya bagian penting visual (air, lantai, dinding)
+	local maxSize = CONFIG.HideMaxSize
+	if maxSize > 0 then
+		local size = part.Size
+		if math.max(size.X, size.Y, size.Z) > maxSize then
+			return false
+		end
+	end
+	-- Part interaktif atau pembawa tampilan (papan, layar)
+	if part:FindFirstChildOfClass("ClickDetector")
+		or part:FindFirstChildOfClass("ProximityPrompt")
+		or part:FindFirstChildOfClass("SurfaceGui") then
+		return false
+	end
+	if isInCharacter(part) or isWearable(part) then
+		return false
+	end
+	return not isHideExcluded(part)
+end
 -- Samakan keadaan objek dengan pengaturan saat ini (idempoten)
 local function sync(obj)
 	local cls = obj.ClassName
@@ -479,7 +580,7 @@ local function sync(obj)
 			Enum.HumanoidDisplayDistanceType.None)
 	elseif cls == "SurfaceAppearance" then
 		if eff("pbr") and not excluded then
-			obj:Destroy()
+			removePBR(obj)
 		end
 	else
 		local allowed = not excluded
@@ -489,8 +590,7 @@ local function sync(obj)
 		setProp(obj, "Material", mat, Enum.Material.SmoothPlastic)
 		setProp(obj, "Reflectance", mat, 0)
 
-		local hide = eff("hide") and allowed and not obj.CanCollide
-			and not isInCharacter(obj) and not isInteractive(obj)
+		local hide = eff("hide") and allowed and not obj.CanCollide and canHide(obj)
 		setProp(obj, "Transparency", hide, 1)
 
 		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
@@ -505,13 +605,47 @@ end
 local queue, head, tail = {}, 1, 0
 local processed = setmetatable({}, { __mode = "k" }) -- obj -> versi pengaturan
 local version = 1
-local connection = nil
 local baseBudget = CONFIG.FrameBudgetMs / 1000
 local batchCount = 0
 local errorCount = 0
 local warnedCount = 0
 
+-- Pemindaian bertahap: pohon objek ditelusuri sedikit demi sedikit tiap frame,
+-- bukan sekali lewat GetDescendants yang bisa memakan puluhan ms di map besar.
+-- Setiap elemen scanStack adalah { daftar anak, indeks berikutnya }.
+local scanStack, scanTop = {}, 0
+local SCAN_SHARE = 0.4 -- bagian dari budget frame untuk memindai
+
 local setStatus = function(_) end -- diisi saat UI dibuat
+
+-- Mengembalikan true jika pemindaian belum selesai
+local function scanSome(deadline)
+	local n = 0
+	while scanTop > 0 do
+		local frame = scanStack[scanTop]
+		local obj = frame[1][frame[2]]
+		if obj == nil then
+			scanStack[scanTop] = nil
+			scanTop -= 1
+		else
+			frame[2] += 1
+			if isRelevant(obj) then
+				tail += 1
+				queue[tail] = obj
+			end
+			local kids = obj:GetChildren()
+			if #kids > 0 then
+				scanTop += 1
+				scanStack[scanTop] = { kids, 1 }
+			end
+			n += 1
+			if n % 64 == 0 and os.clock() >= deadline then
+				return true
+			end
+		end
+	end
+	return false
+end
 
 local function step(dt)
 	-- Budget menyesuaikan diri: kecil saat frame sedang lambat
@@ -522,8 +656,18 @@ local function step(dt)
 		budget = baseBudget * 0.5
 	end
 
-	local deadline = os.clock() + budget
-	local n = 0
+	local startTime = os.clock()
+	local deadline = startTime + budget
+
+	-- Tahap 1: pindai pohon objek (paling banyak SCAN_SHARE dari budget)
+	if scanTop > 0 then
+		scanSome(startTime + budget * SCAN_SHARE)
+	end
+
+	-- Tahap 2: proses antrean. Jam dicek setelah setiap objek yang benar-benar
+	-- diproses (bagian yang mahal) dan tiap 64 objek yang dilewati, sehingga
+	-- budget ditaati ketat. Minimal satu objek diproses per frame.
+	local skipped = 0
 	while head <= tail do
 		local obj = queue[head]
 		queue[head] = nil
@@ -544,14 +688,23 @@ local function step(dt)
 					logError(message)
 				end
 			end
-		end
-		n += 1
-		if n % 32 == 0 and os.clock() >= deadline then
-			return
+			if os.clock() >= deadline then
+				return
+			end
+		else
+			skipped += 1
+			if skipped % 64 == 0 and os.clock() >= deadline then
+				return
+			end
 		end
 	end
 
-	-- Antrean kosong: reset dan matikan koneksi sampai ada pekerjaan baru
+	-- Antrean habis tapi pemindaian belum selesai: lanjut di frame berikutnya
+	if scanTop > 0 then
+		return
+	end
+
+	-- Selesai: reset dan matikan koneksi sampai ada pekerjaan baru
 	queue, head, tail = {}, 1, 0
 	if CONFIG.DebugPrint and batchCount > 0 then
 		print(("[MobileOptimizer v%s] %d objek diproses, %d gagal"):format(VERSION, batchCount, errorCount))
@@ -578,16 +731,16 @@ end
 
 -- Scan ulang seluruh objek (dipecah per frame oleh step)
 local function rescan()
-	local list = Workspace:GetDescendants()
-	for _, obj in ipairs(Lighting:GetDescendants()) do
-		list[#list + 1] = obj
+	queue, head, tail = {}, 1, 0
+	scanStack, scanTop = { { { Lighting, Workspace }, 1 } }, 1
+	-- Objek yang pernah kita ubah tetapi sudah pindah dari Workspace/Lighting
+	-- (misalnya tool di Backpack) tetap perlu dipulihkan
+	for obj in pairs(saved) do
+		tail += 1
+		queue[tail] = obj
 	end
-	queue, head, tail = list, 1, #list
-	if tail > 0 then
-		ensureRunning()
-	end
+	ensureRunning()
 end
-
 local rescanPending = false
 local function scheduleRescan()
 	version += 1
@@ -671,6 +824,17 @@ local function presetMatches(preset)
 	return true
 end
 
+onAutoLow = function(fps)
+	flags.auto = false
+	local fpsText = math.floor(fps + 0.5)
+	if presetMatches(PRESETS[1]) then
+		lastEvent = ("Otomatis: FPS %d, tetapi sudah di preset Hemat"):format(fpsText)
+		refreshUI()
+	else
+		lastEvent = ("Otomatis: preset Hemat aktif (FPS %d)"):format(fpsText)
+		applyPreset(PRESETS[1])
+	end
+end
 local function currentPresetName()
 	for _, preset in ipairs(PRESETS) do
 		if presetMatches(preset) then
@@ -2012,16 +2176,18 @@ local function buildUI()
 		.. "tampil. Cocok saat AFK untuk menghemat baterai dan mengurangi panas. Matikan saklarnya "
 		.. "untuk kembali. Jika layar tidak menjadi hitam, fitur ini dibatasi oleh game atau Roblox.")
 	infoCard("Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
-		.. "atau isi ExcludeNames di bagian CONFIG pada script. Part yang punya ClickDetector atau "
-		.. "ProximityPrompt tidak pernah disembunyikan oleh fitur part tembus.")
-	infoCard("Catatan", "Tekstur PBR yang dihapus tidak kembali sampai kamu masuk ulang. "
+		.. "atau isi ExcludeNames di bagian CONFIG pada script. Fitur part tembus punya "
+		.. "pengecualian sendiri: NoHide atau HideExcludeNames. Karakter, tool, Seat, part Neon, "
+		.. "part besar, serta part dengan ClickDetector, ProximityPrompt, atau SurfaceGui "
+		.. "otomatis dilewati.")
+	infoCard("Catatan", "Tekstur PBR yang dilepas dipasang kembali saat saklarnya dimatikan. "
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
 		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama). "
 		.. "Grafik FPS hanya terisi saat panel terbuka. Jika ada error, lihat Log error di tab Statistik.")
-	infoCard("Baru di v" .. VERSION, "Fitur Lampu dinamis, shadow lampu ikut dimatikan, mesh Union "
-		.. "ikut diringankan, penyimpanan nilai asli lebih cepat, tombol tidak lagi macet saat "
-		.. "sentuhan terputus, posisi tombol dirapikan saat layar berputar, tab Statistik langsung "
-		.. "terisi, dan riwayat perubahan di Peristiwa terakhir.")
+	infoCard("Baru di v" .. VERSION, "Nilai asli lebih aman dipulihkan, termasuk untuk objek yang sudah "
+		.. "pindah dari Workspace. Pemindaian ulang dipecah per frame, tekstur PBR bisa dikembalikan, "
+		.. "mode otomatis tidak salah baca saat optimizer sedang bekerja, budget frame ditaati lebih "
+		.. "ketat, dan fitur part tembus punya lebih banyak pengecualian.")
 
 	-- =====================================================
 	-- Posisi panel, ukuran, meter, buka/tutup
@@ -2267,6 +2433,29 @@ local function buildUI()
 end
 
 -- ---------- Jalankan ----------
+-- Level grafis diubah sistem lain (menu Roblox, script game)? Cukup dicatat;
+-- kita tidak melawan perubahan itu supaya tidak terjadi tarik-menarik.
+pcall(function()
+	settings().Rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
+		if not eff("quality") or os.clock() - lastSelfQuality < 1 then
+			return
+		end
+		local ok, cur = pcall(function()
+			return settings().Rendering.QualityLevel
+		end)
+		if ok and cur ~= qualityTarget then
+			lastEvent = "Level grafis diubah sistem lain: " .. cur.Name
+		end
+	end)
+end)
+
+-- Saat pemain keluar: kembalikan pengaturan global (grafis, chat, render 3D)
+Players.PlayerRemoving:Connect(function(player)
+	if player == localPlayer then
+		active = false
+		pcall(applyGlobal)
+	end
+end)
 applyGlobal()
 
 if CONFIG.ShowUI then
