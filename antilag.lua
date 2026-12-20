@@ -7,6 +7,7 @@ local CollectionService = game:GetService("CollectionService")
 local StarterGui = game:GetService("StarterGui")
 local Stats = game:GetService("Stats")
 local TweenService = game:GetService("TweenService")
+local GuiService = game:GetService("GuiService")
 
 -- ===== PENGATURAN (ubah sesuai selera) =====
 local CONFIG = {
@@ -15,6 +16,7 @@ local CONFIG = {
 	ButtonImageId = 112357232258247, -- ID gambar (Image asset) untuk tombol buka dan logo
 	FadeButton = true,          -- tombol memudar saat tidak dipakai
 	FadeDelay = 3,              -- detik sebelum tombol memudar
+	AnimateUI = true,           -- false = tanpa animasi UI (lebih ringan di HP kelas ringan)
 	UIScalePercent = 100,       -- ukuran UI awal, 80 sampai 120
 	QualityLevel = 3,           -- level grafis awal, 1 (paling ringan) sampai 10
 	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms), dicek setelah tiap objek
@@ -53,12 +55,41 @@ local CONFIG = {
 	HideMaxSize = 20,           -- part tembus lebih besar dari ini (stud) tidak disembunyikan; 0 = tanpa batas
 	HideExcludeTag = "NoHide",  -- Tag atau Attribute: objek ini (dan isinya) tidak ikut disembunyikan
 	HideExcludeNames = {},      -- nama objek yang tidak disembunyikan, contoh: {"Sign", "Waterfall"}
+	HideStrict = true,          -- true = hanya sembunyikan part anchored tanpa decal, lampu, atau tampilan di dalamnya
+	HideProtectWords = { "door", "sign", "light", "lamp", "lantern", "window", "glass", "water", "screen", "button", "portal", "gate", "torch", "laser" }, -- kata di nama objek (atau induknya) yang melindungi dari disembunyikan; kosongkan untuk menonaktifkan
 }
 -- ===========================================
 
-local VERSION = "1.4.2"
+local VERSION = "1.4.10"
 
-local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
+-- Deteksi HP/tablet lewat platform, bukan ada tidaknya keyboard, supaya perangkat
+-- dengan keyboard atau mouse eksternal tetap terdeteksi. VR dan TV dikecualikan.
+local function detectMobile()
+	if UIS.VREnabled then
+		return false
+	end
+	local okTV, isTV = pcall(function()
+		return GuiService:IsTenFootInterface()
+	end)
+	if okTV and isTV then
+		return false
+	end
+	local okPlatform, platform = pcall(function()
+		return UIS:GetPlatform()
+	end)
+	if okPlatform then
+		if platform == Enum.Platform.IOS or platform == Enum.Platform.Android then
+			return true
+		end
+		if platform ~= Enum.Platform.None then
+			return false -- PC, Mac, konsol, dan lainnya
+		end
+	end
+	-- Platform tidak diketahui: andalkan layar sentuh tanpa keyboard
+	return UIS.TouchEnabled and not UIS.KeyboardEnabled
+end
+
+local isMobile = detectMobile()
 if not isMobile and not CONFIG.ForceOnAllDevices then
 	return
 end
@@ -165,10 +196,43 @@ local function logError(message)
 end
 
 -- ---------- Pengaturan global ----------
+-- Mengembalikan true hanya jika nilai benar-benar berubah menjadi value
 local function trySet(inst, prop, value)
-	pcall(function()
+	local ok = pcall(function()
 		inst[prop] = value
 	end)
+	if not ok then
+		return false
+	end
+	local readable, now = pcall(function()
+		return inst[prop]
+	end)
+	return readable and now == value
+end
+
+-- Nama yang tampil di log jika sebuah pengaturan global tidak bisa diterapkan
+local GLOBAL_LABEL = {
+	quality = "Level grafis",
+	shadows = "Shadow global",
+	fog = "Fog",
+	specular = "Pantulan lingkungan",
+	t_decoration = "Dekorasi terrain",
+	t_waveSize = "Air terrain",
+	t_waveSpeed = "Air terrain",
+	t_reflect = "Air terrain",
+}
+local globalFailed = {}
+
+local function reportGlobal(id, ok)
+	local label = GLOBAL_LABEL[id] or id
+	if ok then
+		globalFailed[label] = nil
+	elseif not globalFailed[label] then
+		globalFailed[label] = true
+		local message = label .. " tidak bisa diubah (dibatasi game atau Roblox)"
+		lastEvent = message
+		logError(message)
+	end
 end
 
 local function resolveQuality(n)
@@ -193,24 +257,42 @@ local function syncGlobal(id, inst, prop, on, newValue)
 		return inst[prop]
 	end)
 	if not readable then
+		if on then
+			reportGlobal(id, false)
+		end
 		return
 	end
 	if on then
 		if cur ~= newValue then
-			GSaved[id] = cur
-			trySet(inst, prop, newValue)
+			-- Nilai asli dicatat sekali saja; jangan menimpanya jika game mengubah nilai
+			local fresh = GSaved[id] == nil
+			if fresh then
+				GSaved[id] = cur
+			end
+			local ok = trySet(inst, prop, newValue)
+			if not ok and fresh then
+				GSaved[id] = nil -- tidak ada yang berubah, tidak ada yang perlu dipulihkan
+			end
+			reportGlobal(id, ok)
+		else
+			reportGlobal(id, true)
 		end
 	else
 		local old = GSaved[id]
 		if old ~= nil then
-			GSaved[id] = nil
+			-- Pulihkan hanya jika nilai saat ini masih milik kita
 			if cur == newValue then
-				trySet(inst, prop, old)
+				if not trySet(inst, prop, old) then
+					-- Gagal memulihkan: catatan dipertahankan, dicoba lagi pada pemanggilan berikutnya
+					reportGlobal(id, false)
+					return
+				end
+				reportGlobal(id, true)
 			end
+			GSaved[id] = nil
 		end
 	end
 end
-
 local lastSelfQuality = 0 -- waktu terakhir kita sendiri mengubah level grafis
 
 local function restoreQuality()
@@ -244,56 +326,105 @@ end
 
 -- Hemat daya: matikan render 3D (UI ScreenGui tetap tampil)
 local saverOn = false
+local saverRetries = 0
+
 local function applySaver()
 	local want = eff("saver") == true
-	if want ~= saverOn then
+	if want == saverOn then
+		saverRetries = 0
+		return
+	end
+	-- Status hanya berubah jika API benar-benar berhasil
+	local ok = pcall(function()
+		RunService:Set3dRenderingEnabled(not want)
+	end)
+	if ok then
 		saverOn = want
-		pcall(function()
-			RunService:Set3dRenderingEnabled(not want)
-		end)
+		saverRetries = 0
+	elseif want then
+		flags.saver = false -- saklar kembali mati: fitur tidak benar-benar aktif
+		local message = "Hemat daya tidak bisa diterapkan (dibatasi game atau Roblox)"
+		lastEvent = message
+		logError(message)
+	elseif saverRetries < 5 then
+		-- Gagal mengembalikan render 3D: coba lagi sebentar lagi
+		saverRetries += 1
+		task.delay(1, applySaver)
+	else
+		local message = "Render 3D tidak bisa dikembalikan (dibatasi game atau Roblox)"
+		lastEvent = message
+		logError(message)
 	end
 end
-
 -- Mode otomatis: pantau FPS, pindah ke preset Hemat sekali jika terus rendah
 local applyPreset -- diisi di bagian aksi UI
 local onAutoLow -- diisi di bagian aksi UI
+local autoNeeded = function() -- diisi di bagian aksi UI
+	return true
+end
 -- Koneksi pemroses antrean; mode otomatis memakainya untuk tahu kapan
 -- optimizer sedang bekerja (FPS saat itu tidak mewakili)
 local connection = nil
 local autoConn = nil
+
+local autoFocusConns = {}
 
 local function stopAuto()
 	if autoConn then
 		autoConn:Disconnect()
 		autoConn = nil
 	end
+	for _, c in ipairs(autoFocusConns) do
+		c:Disconnect()
+	end
+	table.clear(autoFocusConns)
 end
 
 local function startAuto()
 	if autoConn then
 		return
 	end
-	local frames, acc, windows, low, maxDt, busy = 0, 0, 0, 0, 0, false
+	-- FPS dihitung hanya dari frame saat optimizer menganggur, sehingga beban
+	-- pemindaian dan pemrosesan milik optimizer sendiri tidak dihitung sebagai
+	-- kelambatan game. cleanTime = lama frame bersih yang sudah terkumpul.
+	local frames, cleanTime, windows, low = 0, 0, 0, 0
+	local focused = true
+
+	local function resetWindow()
+		frames, cleanTime = 0, 0
+	end
+
+	-- Aplikasi ke background atau kembali merusak jendela pengukuran yang berjalan
+	autoFocusConns[#autoFocusConns + 1] = UIS.WindowFocusReleased:Connect(function()
+		focused = false
+		resetWindow()
+	end)
+	autoFocusConns[#autoFocusConns + 1] = UIS.WindowFocused:Connect(function()
+		focused = true
+		resetWindow()
+	end)
+
 	autoConn = RunService.Heartbeat:Connect(function(dt)
-		frames += 1
-		acc += dt
-		if dt > maxDt then
-			maxDt = dt
-		end
-		if connection then
-			busy = true -- optimizer sedang memproses objek, FPS saat ini tidak mewakili
-		end
-		if acc < 5 then
+		if not focused then
 			return
 		end
-		local fps = frames / acc
-		-- Jendela dilewati jika optimizer sedang bekerja atau game sempat berhenti
-		-- lama (misalnya aplikasi di background)
-		local skip = busy or maxDt > 1
-		frames, acc, maxDt, busy = 0, 0, 0, false
+		if dt > 1 then
+			resetWindow() -- jeda panjang (background atau macet total): buang data
+			return
+		end
+		if connection then
+			return -- optimizer sedang bekerja: frame ini tidak mewakili game
+		end
+		frames += 1
+		cleanTime += dt
+		if cleanTime < 5 then
+			return
+		end
+		local fps = frames / cleanTime
+		resetWindow()
 		windows += 1
-		if windows == 1 or skip then
-			return -- jendela pertama diabaikan (game masih memuat)
+		if windows == 1 then
+			return -- jendela bersih pertama diabaikan (game masih memuat)
 		end
 		if fps < CONFIG.AutoFpsThreshold then
 			low += 1
@@ -308,26 +439,66 @@ local function startAuto()
 		end
 	end)
 end
-
 -- Tekstur PBR: SurfaceAppearance dilepas dari part-nya (bukan dihapus) supaya
--- bisa dipasang kembali. Nilai tabel bersifat weak: jika part-nya sudah hilang,
--- catatannya ikut hilang.
-local pbrRemoved = setmetatable({}, { __mode = "v" })
+-- bisa dipasang kembali. Nilai tabel bersifat weak: part asal yang sudah tidak
+-- dirujuk siapa pun ikut menghapus catatannya. Part yang hanya sementara keluar
+-- dari game (misalnya pooling) tetap dicatat; pembersihan berkala hanya membuang
+-- catatan milik part yang benar-benar sudah di-Destroy.
+local pbrRemoved = setmetatable({}, { __mode = "v" }) -- SurfaceAppearance -> part asal
+local pbrPruning = false
+local PBR_PRUNE_INTERVAL = 30
+
+-- Instance yang sudah di-Destroy tidak bisa dipindahkan lagi (Parent terkunci)
+local function isDestroyed(inst)
+	return not pcall(function()
+		inst.Parent = inst.Parent
+	end)
+end
+
+local function prunePBR()
+	for sa, parent in pairs(pbrRemoved) do
+		if not parent:IsDescendantOf(game) and isDestroyed(parent) then
+			pbrRemoved[sa] = nil
+		end
+	end
+end
+
+local function schedulePBRPrune()
+	if pbrPruning then
+		return
+	end
+	pbrPruning = true
+	task.delay(PBR_PRUNE_INTERVAL, function()
+		pbrPruning = false
+		prunePBR()
+		if next(pbrRemoved) ~= nil then
+			schedulePBRPrune()
+		end
+	end)
+end
 
 local function removePBR(sa)
 	local parent = sa.Parent
 	if parent then
 		pbrRemoved[sa] = parent
 		sa.Parent = nil
+		schedulePBRPrune()
 	end
 end
 
 local function restorePBR()
 	for sa, parent in pairs(pbrRemoved) do
-		pbrRemoved[sa] = nil
-		pcall(function()
+		-- Catatan hanya dihapus jika pemasangan kembali benar-benar berhasil
+		local ok = pcall(function()
 			sa.Parent = parent
 		end)
+		if ok then
+			pbrRemoved[sa] = nil
+		end
+	end
+	-- Sisa yang gagal tetap dicatat; pembersihan berkala membuang yang part-nya sudah di-Destroy
+	if next(pbrRemoved) ~= nil then
+		schedulePBRPrune()
 	end
 end
 local function applyGlobal()
@@ -354,7 +525,9 @@ local function applyGlobal()
 		restorePBR()
 	end
 
-	if eff("auto") then
+	-- Pantau FPS hanya jika perlu: mode otomatis menyala, render 3D tidak dimatikan
+	-- (FPS tidak berarti saat itu), dan belum berada di preset Hemat
+	if eff("auto") and not saverOn and autoNeeded() then
 		startAuto()
 	else
 		stopAuto()
@@ -441,11 +614,47 @@ for _, name in ipairs(CONFIG.HideExcludeNames) do
 end
 
 local NEVER_HIDE_CLASSES = { Seat = true, VehicleSeat = true, SpawnLocation = true }
+local PROTECTED_MATERIALS = {
+	[Enum.Material.Neon] = true,
+	[Enum.Material.Glass] = true,
+	[Enum.Material.ForceField] = true,
+}
+
+-- Kata pelindung diperiksa ke nama objek dan induknya; hasil dicache per nama
+local protectWords = {}
+for _, word in ipairs(CONFIG.HideProtectWords) do
+	protectWords[#protectWords + 1] = string.lower(word)
+end
+local protectedNameCache = {}
+local protectedNameCount = 0
+local MAX_NAME_CACHE = 5000 -- game dengan nama acak tidak boleh membuat cache membengkak
+
+local function isProtectedName(name)
+	local cached = protectedNameCache[name]
+	if cached == nil then
+		cached = false
+		local lowered = string.lower(name)
+		for _, word in ipairs(protectWords) do
+			if string.find(lowered, word, 1, true) then
+				cached = true
+				break
+			end
+		end
+		if protectedNameCount >= MAX_NAME_CACHE then
+			protectedNameCache = {}
+			protectedNameCount = 0
+		end
+		protectedNameCache[name] = cached
+		protectedNameCount += 1
+	end
+	return cached
+end
 
 local function isHideExcluded(obj)
 	local cur = obj
 	while cur and cur ~= Workspace and cur ~= game do
 		if hideExcludeNames[cur.Name]
+			or isProtectedName(cur.Name)
 			or cur:GetAttribute(CONFIG.HideExcludeTag) == true
 			or CollectionService:HasTag(cur, CONFIG.HideExcludeTag) then
 			return true
@@ -479,9 +688,10 @@ end
   Attribute: lebih cepat, tidak menyentuh objek game, dan tetap hilang
   otomatis bersama objeknya.
 
-  wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue
-                   (pertama kali, atau game mengubahnya), simpan nilai saat
-                   ini sebagai nilai asli lalu pasang newValue.
+  wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue,
+                   nilai itu dicatat sebagai nilai asli HANYA jika belum ada
+                   catatan (catatan pertama tidak pernah ditimpa), lalu pasang
+                   newValue.
   wantOn = false : kembalikan nilai asli, hanya jika nilai saat ini masih
                    newValue (belum diubah game).
 ]]
@@ -499,18 +709,25 @@ local function setProp(obj, key, wantOn, newValue)
 				store = {}
 				saved[obj] = store
 			end
-			store[key] = cur
+			-- Nilai asli dicatat sekali saja; perubahan dari game tidak menimpanya
+			if store[key] == nil then
+				store[key] = cur
+			end
 		end
 	else
 		local store = saved[obj]
 		if store then
 			local old = store[key]
 			if old ~= nil then
-				-- Pulihkan dulu; catatan dihapus hanya jika tidak ada error,
-				-- sehingga percobaan berikutnya masih bisa memulihkan
-				if obj[key] == newValue then
+				local current = obj[key]
+				if current == newValue then
+					-- Nilai masih milik kita: pulihkan, lalu pastikan benar-benar kembali
 					obj[key] = old
+					if obj[key] ~= old then
+						return -- belum berhasil: catatan dipertahankan untuk percobaan berikutnya
+					end
 				end
+				-- Sudah dipulihkan, atau nilainya sudah diubah game (tidak kita timpa)
 				store[key] = nil
 				if next(store) == nil then
 					saved[obj] = nil -- tidak ada lagi yang perlu dipulihkan
@@ -525,10 +742,11 @@ local function canHide(part)
 	if NEVER_HIDE_CLASSES[part.ClassName] then
 		return false
 	end
-	-- Neon biasanya lampu, laser, atau papan: cek material aslinya
+	-- Neon, kaca, dan ForceField biasanya lampu, laser, jendela, atau papan:
+	-- cek material aslinya (sebelum diratakan oleh fitur Material polos)
 	local store = saved[part]
 	local material = (store and store.Material) or part.Material
-	if material == Enum.Material.Neon then
+	if PROTECTED_MATERIALS[material] then
 		return false
 	end
 	-- Part besar biasanya bagian penting visual (air, lantai, dinding)
@@ -539,10 +757,22 @@ local function canHide(part)
 			return false
 		end
 	end
+	-- Mode ketat: part yang bisa bergerak (projectile, efek, benda fisika)
+	-- tidak dianggap dekorasi
+	local strict = CONFIG.HideStrict
+	if strict and not part.Anchored then
+		return false
+	end
 	-- Part interaktif atau pembawa tampilan (papan, layar)
 	if part:FindFirstChildOfClass("ClickDetector")
 		or part:FindFirstChildOfClass("ProximityPrompt")
 		or part:FindFirstChildOfClass("SurfaceGui") then
+		return false
+	end
+	-- Mode ketat: decal, tekstur PBR, dan lampu di part ini adalah bagian tampilan
+	if strict and (part:FindFirstChildWhichIsA("Decal")
+		or part:FindFirstChildWhichIsA("SurfaceAppearance")
+		or part:FindFirstChildWhichIsA("Light")) then
 		return false
 	end
 	if isInCharacter(part) or isWearable(part) then
@@ -604,69 +834,206 @@ end
 -- ---------- Antrean pemrosesan (per frame, dengan batas waktu) ----------
 local queue, head, tail = {}, 1, 0
 local processed = setmetatable({}, { __mode = "k" }) -- obj -> versi pengaturan
+local retries = setmetatable({}, { __mode = "k" })   -- obj -> jumlah percobaan ulang yang sudah dipakai
+local MAX_RETRY = 2 -- total seumur objek, jadi error permanen tidak berulang tanpa batas
 local version = 1
 local baseBudget = CONFIG.FrameBudgetMs / 1000
 local batchCount = 0
 local errorCount = 0
 local warnedCount = 0
 
+local SCAN_SHARE = 0.4       -- bagian dari budget frame untuk memindai
+local SCAN_CHECK_EVERY = 8   -- cek jam tiap 8 objek saat memindai
+local SKIP_CHECK_EVERY = 32  -- cek jam tiap 32 objek yang dilewati
+local BACKLOG_BOOST = 5000   -- antrean sepanjang ini dianggap menumpuk
+local MAX_PENDING = 30000    -- batas antrean (pemindaian awal berhenti sementara; objek baru ditangkap pemindaian ulang)
+local overflow = false
+local scanCheckEvery = SCAN_CHECK_EVERY -- disesuaikan otomatis (lihat scanSome)
+local SCAN_SLICE = 0.0003 -- target lama kerja antar pengecekan jam (detik)
+local budgetDebt, lastDeadline = 0, 0 -- kelebihan waktu frame sebelumnya dipotong dari frame berikutnya
+
+local rescan -- diisi di bawah (dipakai step untuk menangkap objek yang tertinggal)
+
 -- Pemindaian bertahap: pohon objek ditelusuri sedikit demi sedikit tiap frame,
 -- bukan sekali lewat GetDescendants yang bisa memakan puluhan ms di map besar.
--- Setiap elemen scanStack adalah { daftar anak, indeks berikutnya }.
-local scanStack, scanTop = {}, 0
-local SCAN_SHARE = 0.4 -- bagian dari budget frame untuk memindai
+-- scanLists[i] = daftar anak, scanIdx[i] = indeks berikutnya. Dua larik sejajar
+-- dipakai agar tidak perlu membuat tabel pembungkus untuk tiap wadah.
+local scanLists, scanIdx, scanTop = {}, {}, 0
+
+-- Objek yang pernah diubah (untuk dipulihkan saat rescan) dimasukkan ke antrean
+-- bertahap lewat daftar salinan ini, bukan sekaligus, supaya MAX_PENDING berlaku
+local restoreList, restoreIdx, restoreN = {}, 1, 0
+
+-- Kelas yang hampir selalu punya anak: langsung ambil daftar anak (satu panggilan).
+-- Kelas lain (kebanyakan part tanpa anak) dicek dulu dengan probe murah yang tidak
+-- membuat tabel, supaya tidak ada tabel kosong yang dibuang untuk tiap part.
+local ALWAYS_HAS_KIDS = {
+	Model = true,
+	Folder = true,
+	Actor = true,
+	Tool = true,
+	Accessory = true,
+	Accoutrement = true,
+	Hat = true,
+	WorldModel = true,
+}
 
 local setStatus = function(_) end -- diisi saat UI dibuat
+
+-- Pakai ulang tabel antrean agar tidak mengalokasi ulang; antrean yang sempat
+-- sangat besar dilepas supaya memorinya bisa dibebaskan
+local function resetQueue()
+	if tail > 20000 then
+		queue = {}
+	else
+		table.clear(queue)
+	end
+	head, tail = 1, 0
+end
+
+local function resetScan()
+	table.clear(scanLists)
+	table.clear(scanIdx)
+	scanTop = 0
+	table.clear(restoreList)
+	restoreIdx, restoreN = 1, 0
+end
+
+-- Pindahkan objek pemulihan ke antrean selama masih ada ruang di bawah MAX_PENDING
+local function feedRestore()
+	while restoreIdx <= restoreN and tail - head + 1 < MAX_PENDING do
+		local obj = restoreList[restoreIdx]
+		restoreList[restoreIdx] = nil -- lepas rujukan kuat secepatnya
+		restoreIdx += 1
+		if obj then
+			tail += 1
+			queue[tail] = obj
+		end
+	end
+	if restoreIdx > restoreN then
+		restoreIdx, restoreN = 1, 0
+	end
+end
+
+-- Kelas yang tidak pernah menjadi induk objek yang kita cari: tidak perlu ditelusuri
+local LEAF_CLASSES = {
+	Weld = true, WeldConstraint = true, Motor6D = true, ManualWeld = true,
+	Sound = true, Animation = true, Animator = true,
+	StringValue = true, IntValue = true, NumberValue = true, BoolValue = true,
+	ObjectValue = true, Color3Value = true, Vector3Value = true, CFrameValue = true,
+	BrickColorValue = true, ClickDetector = true, ProximityPrompt = true,
+	Camera = true, Terrain = true, Sky = true,
+}
+local leafCache = {}
+
+local function isLeafClass(cls)
+	local cached = leafCache[cls]
+	if cached == nil then
+		-- Kelas yang kita ubah (kecuali part) juga tidak membawa anak yang relevan
+		cached = LEAF_CLASSES[cls] or PARTICLES[cls] or POST_EFFECTS[cls]
+			or LIGHTS[cls] or SPECIAL[cls] or false
+		leafCache[cls] = cached
+	end
+	return cached
+end
 
 -- Mengembalikan true jika pemindaian belum selesai
 local function scanSome(deadline)
 	local n = 0
+	local lastCheck = os.clock()
 	while scanTop > 0 do
-		local frame = scanStack[scanTop]
-		local obj = frame[1][frame[2]]
+		-- Antrean penuh: berhenti sebelum mengambil objek berikutnya. Indeks belum
+		-- maju, jadi tidak ada objek yang hilang; pemindaian lanjut setelah antrean
+		-- terkuras oleh tahap 2 (minimal satu objek diproses tiap frame)
+		if tail - head + 1 >= MAX_PENDING then
+			return true
+		end
+		local list, i = scanLists[scanTop], scanIdx[scanTop]
+		local obj = list[i]
 		if obj == nil then
-			scanStack[scanTop] = nil
+			scanLists[scanTop] = nil
+			scanIdx[scanTop] = nil
 			scanTop -= 1
 		else
-			frame[2] += 1
-			if isRelevant(obj) then
+			scanIdx[scanTop] = i + 1
+			local cls = obj.ClassName
+			local relevant = relevantCache[cls]
+			if relevant == nil then
+				relevant = isRelevant(obj)
+			end
+			if relevant then
 				tail += 1
 				queue[tail] = obj
 			end
-			local kids = obj:GetChildren()
-			if #kids > 0 then
+			-- Paling banyak satu daftar anak per objek; kelas daun dilewati sama sekali
+			local kids
+			if ALWAYS_HAS_KIDS[cls] then
+				kids = obj:GetChildren()
+			else
+				local leaf = leafCache[cls]
+				if leaf == nil then
+					leaf = isLeafClass(cls)
+				end
+				if not leaf and obj:FindFirstChildWhichIsA("Instance") then
+					kids = obj:GetChildren()
+				end
+			end
+			if kids and #kids > 0 then
 				scanTop += 1
-				scanStack[scanTop] = { kids, 1 }
+				scanLists[scanTop] = kids
+				scanIdx[scanTop] = 1
 			end
 			n += 1
-			if n % 64 == 0 and os.clock() >= deadline then
-				return true
+			if n >= scanCheckEvery then
+				n = 0
+				local now = os.clock()
+				if now >= deadline then
+					return true
+				end
+				-- Adaptif: jarak antar pengecekan jam disesuaikan agar satu potongan
+				-- kerja tetap pendek, terutama di HP yang lambat
+				local slice = now - lastCheck
+				lastCheck = now
+				if slice > SCAN_SLICE then
+					scanCheckEvery = math.max(1, math.floor(scanCheckEvery / 2))
+				elseif slice < SCAN_SLICE / 4 then
+					scanCheckEvery = math.min(32, scanCheckEvery * 2)
+				end
 			end
 		end
 	end
 	return false
 end
-
-local function step(dt)
-	-- Budget menyesuaikan diri: kecil saat frame sedang lambat
+local function stepInner(dt)
+	-- Budget menyesuaikan diri: kecil saat frame sedang lambat, dan sedikit
+	-- lebih besar hanya jika frame sehat tetapi antrean menumpuk
 	local budget = baseBudget
 	if dt > 0.05 then
 		budget = baseBudget * 0.25
 	elseif dt > 0.034 then
 		budget = baseBudget * 0.5
+	elseif dt <= 0.022 and tail - head > BACKLOG_BOOST then
+		budget = baseBudget * 2
 	end
 
+	-- Kelebihan waktu frame sebelumnya (satu operasi berat yang tidak bisa dipotong)
+	-- dikurangkan dari budget frame ini
+	budget = math.max(budget - budgetDebt, baseBudget * 0.25)
 	local startTime = os.clock()
 	local deadline = startTime + budget
+	lastDeadline = deadline
 
 	-- Tahap 1: pindai pohon objek (paling banyak SCAN_SHARE dari budget)
+	if restoreN > 0 then
+		feedRestore()
+	end
 	if scanTop > 0 then
 		scanSome(startTime + budget * SCAN_SHARE)
 	end
 
 	-- Tahap 2: proses antrean. Jam dicek setelah setiap objek yang benar-benar
-	-- diproses (bagian yang mahal) dan tiap 64 objek yang dilewati, sehingga
-	-- budget ditaati ketat. Minimal satu objek diproses per frame.
+	-- diproses (bagian yang mahal) dan tiap SKIP_CHECK_EVERY objek yang dilewati,
+	-- sehingga budget ditaati ketat. Minimal satu objek diproses per frame.
 	local skipped = 0
 	while head <= tail do
 		local obj = queue[head]
@@ -678,7 +1045,16 @@ local function step(dt)
 			local success, err = pcall(sync, obj)
 			batchCount += 1
 			totalProcessed += 1
-			if not success then
+			if success then
+				retries[obj] = nil
+			elseif (retries[obj] or 0) < MAX_RETRY and tail - head + 1 < MAX_PENDING then
+				-- Gagal: coba lagi sekali lagi di akhir antrean (sync aman diulang karena
+				-- nilai asli sudah tercatat); belum dihitung sebagai error
+				retries[obj] = (retries[obj] or 0) + 1
+				processed[obj] = nil
+				tail += 1
+				queue[tail] = obj
+			else
 				errorCount += 1
 				totalErrors += 1
 				if warnedCount < 5 then
@@ -693,19 +1069,19 @@ local function step(dt)
 			end
 		else
 			skipped += 1
-			if skipped % 64 == 0 and os.clock() >= deadline then
+			if skipped % SKIP_CHECK_EVERY == 0 and os.clock() >= deadline then
 				return
 			end
 		end
 	end
 
-	-- Antrean habis tapi pemindaian belum selesai: lanjut di frame berikutnya
-	if scanTop > 0 then
+	-- Antrean habis tapi pemindaian atau pemulihan belum selesai: lanjut di frame berikutnya
+	if scanTop > 0 or restoreN > 0 then
 		return
 	end
 
 	-- Selesai: reset dan matikan koneksi sampai ada pekerjaan baru
-	queue, head, tail = {}, 1, 0
+	resetQueue()
 	if CONFIG.DebugPrint and batchCount > 0 then
 		print(("[MobileOptimizer v%s] %d objek diproses, %d gagal"):format(VERSION, batchCount, errorCount))
 	end
@@ -720,8 +1096,20 @@ local function step(dt)
 		connection:Disconnect()
 		connection = nil
 	end
+
+	-- Ada objek baru yang tidak sempat masuk antrean karena penuh: pindai ulang
+	-- (objek yang sudah diproses dilewati karena versinya sama)
+	if overflow then
+		overflow = false
+		rescan()
+	end
 end
 
+local function step(dt)
+	stepInner(dt)
+	local over = os.clock() - lastDeadline
+	budgetDebt = over > 0 and math.min(over, baseBudget * 2) or 0
+end
 local function ensureRunning()
 	if not connection then
 		connection = RunService.Heartbeat:Connect(step)
@@ -730,14 +1118,17 @@ local function ensureRunning()
 end
 
 -- Scan ulang seluruh objek (dipecah per frame oleh step)
-local function rescan()
-	queue, head, tail = {}, 1, 0
-	scanStack, scanTop = { { { Lighting, Workspace }, 1 } }, 1
+rescan = function()
+	resetQueue()
+	resetScan()
+	scanLists[1] = { Lighting, Workspace }
+	scanIdx[1] = 1
+	scanTop = 1
 	-- Objek yang pernah kita ubah tetapi sudah pindah dari Workspace/Lighting
 	-- (misalnya tool di Backpack) tetap perlu dipulihkan
 	for obj in pairs(saved) do
-		tail += 1
-		queue[tail] = obj
+		restoreN += 1
+		restoreList[restoreN] = obj
 	end
 	ensureRunning()
 end
@@ -755,7 +1146,17 @@ local function scheduleRescan()
 end
 
 local function onAdded(obj)
+	-- Objek yang sudah diproses pada versi pengaturan ini tidak perlu antre lagi
+	if processed[obj] == version then
+		return
+	end
 	if isRelevant(obj) then
+		-- Antrean terlalu panjang: jangan menumpuk lagi; objek ini akan tertangkap
+		-- pemindaian ulang setelah antrean habis
+		if tail - head + 1 >= MAX_PENDING then
+			overflow = true
+			return
+		end
 		tail += 1
 		queue[tail] = obj
 		ensureRunning()
@@ -824,6 +1225,9 @@ local function presetMatches(preset)
 	return true
 end
 
+autoNeeded = function()
+	return not presetMatches(PRESETS[1])
+end
 onAutoLow = function(fps)
 	flags.auto = false
 	local fpsText = math.floor(fps + 0.5)
@@ -891,6 +1295,12 @@ local function readInstanceCount()
 	return nil
 end
 
+local function readQuality()
+	return settings().Rendering.QualityLevel
+end
+local function shortLevel(item)
+	return (item.Name:gsub("^Level0*", ""))
+end
 local function fmtInt(n)
 	local s = tostring(math.floor(n + 0.5))
 	local r = s:reverse():gsub("(%d%d%d)", "%1.")
@@ -939,8 +1349,34 @@ local C = {
 local TWEEN_UI = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local TWEEN_PRESS = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
+local activeTweens = 0
+local MAX_TWEENS = 6 -- batas animasi yang berjalan bersamaan
+
+-- Jika AnimateUI mati atau sudah terlalu banyak animasi berjalan, nilai langsung
+-- dipasang tanpa animasi
 local function tween(inst, info, props)
-	TweenService:Create(inst, info, props):Play()
+	if not CONFIG.AnimateUI or activeTweens >= MAX_TWEENS then
+		for k, v in pairs(props) do
+			inst[k] = v
+		end
+		return
+	end
+	activeTweens += 1
+	local released = false
+	local function release()
+		if not released then
+			released = true
+			activeTweens -= 1
+		end
+	end
+	local t = TweenService:Create(inst, info, props)
+	local conn
+	conn = t.Completed:Connect(function()
+		conn:Disconnect()
+		release()
+	end)
+	task.delay(info.Time + 0.3, release) -- jaga-jaga jika Completed tidak pernah terpicu
+	t:Play()
 end
 
 local function new(class, props, parent)
@@ -1048,6 +1484,9 @@ local function showFatalNotice(message)
 			DisplayOrder = 60,
 			IgnoreGuiInset = true,
 		})
+		pcall(function()
+			g.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+		end)
 		local box = new("TextButton", {
 			Position = UDim2.new(0, 12, 0, 12),
 			Size = UDim2.fromOffset(340, 0),
@@ -1096,6 +1535,10 @@ local function buildUI()
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
+	-- Hindari notch, area status, dan navigasi perangkat (jika didukung Roblox)
+	pcall(function()
+		gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+	end)
 
 	local imageUrl = "rbxassetid://" .. tostring(CONFIG.ButtonImageId)
 
@@ -1843,7 +2286,7 @@ local function buildUI()
 		}, c)
 	end
 	smallCard(1, "ping", "Ping")
-	smallCard(2, "memory", "Memori")
+	smallCard(2, "memory", "Memori Roblox")
 	smallCard(3, "instances", "Instance")
 	smallCard(4, "done", "Objek diproses")
 
@@ -1964,21 +2407,39 @@ local function buildUI()
 		Text = "",
 	}, logCard)
 
+	-- Ubah teks/warna hanya jika berbeda, agar tidak memicu hitung ulang tata letak
+	local function setText(label, text)
+		if label.Text ~= text then
+			label.Text = text
+		end
+	end
+
+	local function setColor(label, color)
+		if label.TextColor3 ~= color then
+			label.TextColor3 = color
+		end
+	end
+
+	local barState = {} -- nilai terakhir tiap batang; hanya yang berubah digambar ulang
+
 	local function updateStats(fps, ping)
 		-- Grafik
 		local count = #fpsHistory
 		for i = 1, HISTORY do
-			local value = fpsHistory[i - (HISTORY - count)] or 0
-			local bar = bars[i]
-			bar.Size = UDim2.new(1 / HISTORY, -2, math.clamp(value / 60, 0, 1), 0)
-			if value >= 45 then
-				bar.BackgroundColor3 = C.on
-			elseif value >= 30 then
-				bar.BackgroundColor3 = C.warn
-			elseif value > 0 then
-				bar.BackgroundColor3 = C.bad
-			else
-				bar.BackgroundColor3 = C.track
+			local value = math.floor((fpsHistory[i - (HISTORY - count)] or 0) + 0.5)
+			if barState[i] ~= value then
+				barState[i] = value
+				local bar = bars[i]
+				bar.Size = UDim2.new(1 / HISTORY, -2, math.clamp(value / 60, 0, 1), 0)
+				if value >= 45 then
+					bar.BackgroundColor3 = C.on
+				elseif value >= 30 then
+					bar.BackgroundColor3 = C.warn
+				elseif value > 0 then
+					bar.BackgroundColor3 = C.bad
+				else
+					bar.BackgroundColor3 = C.track
+				end
 			end
 		end
 
@@ -1989,49 +2450,56 @@ local function buildUI()
 		elseif fps >= 30 then
 			color, label = C.warn, "Cukup"
 		end
-		statValues.fps.Text = tostring(math.floor(fps + 0.5))
-		statValues.fps.TextColor3 = color
-		fpsPillText.Text = label
-		fpsPillText.TextColor3 = color
+		setText(statValues.fps, tostring(math.floor(fps + 0.5)))
+		setColor(statValues.fps, color)
+		setText(fpsPillText, label)
+		setColor(fpsPillText, color)
 
+		local hint = ""
 		if saverOn then
-			fpsHint.Text = "Hemat daya aktif: render 3D mati"
+			hint = "Hemat daya aktif: render 3D mati"
 		elseif fps < 30 then
-			fpsHint.Text = "HP berat: turunkan level grafis"
+			hint = "HP berat: turunkan level grafis"
 		elseif ping and ping > 200 then
-			fpsHint.Text = "Ping tinggi: cek koneksi"
-		else
-			fpsHint.Text = ""
+			hint = "Ping tinggi: cek koneksi"
 		end
+		setText(fpsHint, hint)
 
 		-- Kartu kecil
-		statValues.ping.Text = ping and (math.floor(ping + 0.5) .. " ms") or "-"
-		statValues.ping.TextColor3 = (ping and ping > 200) and C.bad or C.text
+		setText(statValues.ping, ping and (math.floor(ping + 0.5) .. " ms") or "-")
+		setColor(statValues.ping, (ping and ping > 200) and C.bad or C.text)
 		local mem = readMemoryMb()
-		statValues.memory.Text = mem and (math.floor(mem + 0.5) .. " MB") or "-"
+		setText(statValues.memory, mem and (math.floor(mem + 0.5) .. " MB") or "-")
 		local inst = readInstanceCount()
-		statValues.instances.Text = inst and fmtInt(inst) or "-"
-		statValues.done.Text = fmtInt(totalProcessed)
+		setText(statValues.instances, inst and fmtInt(inst) or "-")
+		setText(statValues.done, fmtInt(totalProcessed))
 
 		-- Detail
-		local okQ, q = pcall(function()
-			return settings().Rendering.QualityLevel
-		end)
-		statValues.quality.Text = (okQ and typeof(q) == "EnumItem") and q.Name or "-"
-		statValues.errors.Text = tostring(totalErrors)
-		statValues.errors.TextColor3 = totalErrors > 0 and C.bad or C.text
-		statValues.screen.Text = ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y)
-		eventLabel.Text = lastEvent
+		local okQ, q = pcall(readQuality)
+		if okQ and typeof(q) == "EnumItem" then
+			if eff("quality") and q ~= qualityTarget then
+				setText(statValues.quality, ("%s (target %s)"):format(shortLevel(q), shortLevel(qualityTarget)))
+				setColor(statValues.quality, C.warn)
+			else
+				setText(statValues.quality, q.Name)
+				setColor(statValues.quality, C.text)
+			end
+		else
+			setText(statValues.quality, "-")
+		end
+		setText(statValues.errors, tostring(totalErrors))
+		setColor(statValues.errors, totalErrors > 0 and C.bad or C.text)
+		setText(statValues.screen, ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y))
+		setText(eventLabel, lastEvent)
 
 		-- Log error
 		if #errorLog > 0 then
 			logCard.Visible = true
-			logLabel.Text = table.concat(errorLog, "\n")
+			setText(logLabel, table.concat(errorLog, "\n"))
 		else
 			logCard.Visible = false
 		end
 	end
-
 	refreshStatsNow = function()
 		if lastFps then
 			updateStats(lastFps, lastPing)
@@ -2171,27 +2639,40 @@ local function buildUI()
 		.. "jika pengaturan diubah manual, namanya menjadi Kustom.")
 	infoCard("Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
 		.. "FPS normal tapi ping di atas 200 ms berarti koneksi bermasalah. "
-		.. "Lihat grafik dan angkanya di tab Statistik.")
+		.. "Lihat grafik dan angkanya di tab Statistik. Angka Memori Roblox adalah memori yang "
+		.. "dipakai Roblox di perangkat ini, bukan sisa RAM HP.")
 	infoCard("Hemat daya", "Mematikan render 3D sehingga layar menjadi hitam, tetapi panel ini tetap "
 		.. "tampil. Cocok saat AFK untuk menghemat baterai dan mengurangi panas. Matikan saklarnya "
 		.. "untuk kembali. Jika layar tidak menjadi hitam, fitur ini dibatasi oleh game atau Roblox.")
 	infoCard("Pengecualian", "Beri Tag atau Attribute NoOptimize pada objek yang tidak boleh diubah, "
-		.. "atau isi ExcludeNames di bagian CONFIG pada script. Fitur part tembus punya "
-		.. "pengecualian sendiri: NoHide atau HideExcludeNames. Karakter, tool, Seat, part Neon, "
-		.. "part besar, serta part dengan ClickDetector, ProximityPrompt, atau SurfaceGui "
-		.. "otomatis dilewati.")
+		.. "atau isi ExcludeNames di bagian CONFIG pada script. Fitur part tembus lebih berhati-hati: "
+		.. "karakter, tool, Seat, part Neon atau Glass, part besar, part yang tidak anchored, dan part "
+		.. "dengan decal, lampu, ClickDetector, ProximityPrompt, atau SurfaceGui dilewati. Objek yang "
+		.. "namanya (atau nama induknya) memuat kata seperti door, sign, light, window, atau water juga "
+		.. "dilindungi. Atur lewat HideProtectWords, HideExcludeNames, tag NoHide, atau HideStrict.")
 	infoCard("Catatan", "Tekstur PBR yang dilepas dipasang kembali saat saklarnya dimatikan. "
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
-		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama). "
+		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama), dan tidak memantau saat aplikasi di background, optimizer sedang bekerja, Hemat daya aktif, atau sudah di preset Hemat. "
 		.. "Grafik FPS hanya terisi saat panel terbuka. Jika ada error, lihat Log error di tab Statistik.")
-	infoCard("Baru di v" .. VERSION, "Nilai asli lebih aman dipulihkan, termasuk untuk objek yang sudah "
-		.. "pindah dari Workspace. Pemindaian ulang dipecah per frame, tekstur PBR bisa dikembalikan, "
-		.. "mode otomatis tidak salah baca saat optimizer sedang bekerja, budget frame ditaati lebih "
-		.. "ketat, dan fitur part tembus punya lebih banyak pengecualian.")
+	infoCard("Baru di v" .. VERSION, "Pemulihan pengaturan hanya menghapus catatan jika benar-benar berhasil. "
+		.. "Catatan PBR hanya dibuang untuk part yang sudah di-Destroy. Pemindaian melewati kelas yang "
+		.. "tidak mungkin berisi objek target, jarak pengecekan waktu menyesuaikan kecepatan HP, "
+		.. "kelebihan waktu frame dipotong dari frame berikutnya, cache nama dibatasi ukurannya, dan antrean pemindaian dan antrean pemulihan kini dibatasi agar memori tidak membengkak di map besar.")
 
 	-- =====================================================
 	-- Posisi panel, ukuran, meter, buka/tutup
 	-- =====================================================
+
+	-- Tinggi bilah atas Roblox; tombol dan panel dijaga agar tidak menutupinya
+	local function safeTop()
+		local ok, topLeft = pcall(function()
+			return GuiService:GetGuiInset()
+		end)
+		if ok and typeof(topLeft) == "Vector2" then
+			return topLeft.Y
+		end
+		return 0
+	end
 
 	-- Posisi dan ukuran tombol dihitung dari nilai Position/Size (bukan
 	-- AbsolutePosition) agar langsung akurat setelah tombol digeser
@@ -2204,24 +2685,26 @@ local function buildUI()
 			s.Y.Offset
 	end
 
-	-- Jaga agar tombol selalu berada di dalam layar
+	-- Jaga agar tombol selalu berada di dalam layar dan di bawah bilah atas Roblox
 	local function clampButton()
 		local screen = gui.AbsoluteSize
 		if screen.X <= 0 or screen.Y <= 0 then
 			return
 		end
 		local x, y, w, h = buttonRect()
+		local minY = safeTop()
 		openBtn.Position = UDim2.fromOffset(
 			math.clamp(x, 0, math.max(0, screen.X - w)),
-			math.clamp(y, 0, math.max(0, screen.Y - h))
+			math.clamp(y, minY, math.max(minY, screen.Y - h))
 		)
 	end
 
 	placePanel = function()
 		local screen = gui.AbsoluteSize
 		local s = uiScalePct / 100
+		local top = safeTop() + 8
 		local pw = math.min(330, (screen.X - 16) / s)
-		local ph = math.min(440, (screen.Y - 16) / s)
+		local ph = math.min(440, (screen.Y - top - 8) / s)
 		panel.Size = UDim2.fromOffset(pw, ph)
 		local spw, sph = pw * s, ph * s -- ukuran setelah diskala
 		local bx, by, bw, bh = buttonRect()
@@ -2230,7 +2713,7 @@ local function buildUI()
 			x = bx - spw - 8
 		end
 		x = math.clamp(x, 8, math.max(8, screen.X - spw - 8))
-		local y = math.clamp(by + bh / 2 - sph / 2, 8, math.max(8, screen.Y - sph - 8))
+		local y = math.clamp(by + bh / 2 - sph / 2, top, math.max(top, screen.Y - sph - 8))
 		panel.Position = UDim2.fromOffset(x + spw / 2, y + sph / 2) -- AnchorPoint di tengah
 	end
 
@@ -2433,10 +2916,11 @@ local function buildUI()
 end
 
 -- ---------- Jalankan ----------
+local addedConns = {} -- koneksi permanen; diputus saat pemain keluar
 -- Level grafis diubah sistem lain (menu Roblox, script game)? Cukup dicatat;
 -- kita tidak melawan perubahan itu supaya tidak terjadi tarik-menarik.
 pcall(function()
-	settings().Rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
+	addedConns[#addedConns + 1] = settings().Rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
 		if not eff("quality") or os.clock() - lastSelfQuality < 1 then
 			return
 		end
@@ -2453,6 +2937,10 @@ end)
 Players.PlayerRemoving:Connect(function(player)
 	if player == localPlayer then
 		active = false
+		for _, c in ipairs(addedConns) do
+			c:Disconnect()
+		end
+		table.clear(addedConns)
 		pcall(applyGlobal)
 	end
 end)
@@ -2467,5 +2955,5 @@ if CONFIG.ShowUI then
 end
 
 rescan()
-Workspace.DescendantAdded:Connect(onAdded)
-Lighting.DescendantAdded:Connect(onAdded)
+addedConns[#addedConns + 1] = Workspace.DescendantAdded:Connect(onAdded)
+addedConns[#addedConns + 1] = Lighting.DescendantAdded:Connect(onAdded)
