@@ -19,7 +19,7 @@ local CONFIG = {
 	AnimateUI = true,           -- false = tanpa animasi UI (lebih ringan di HP kelas ringan)
 	UIScalePercent = 100,       -- ukuran UI awal, 80 sampai 120
 	QualityLevel = 3,           -- level grafis awal, 1 (paling ringan) sampai 10
-	FrameBudgetMs = 2,          -- waktu maksimal per frame untuk memproses (ms), dicek setelah tiap objek
+	FrameBudgetMs = 1.5,        -- waktu maksimal per frame untuk memproses (ms), dicek setelah tiap objek
 	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
 	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
 	AutoFpsThreshold = 25,      -- mode otomatis aktif jika FPS di bawah angka ini
@@ -60,7 +60,7 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.4.10"
+local VERSION = "1.4.11"
 
 -- Deteksi HP/tablet lewat platform, bukan ada tidaknya keyboard, supaya perangkat
 -- dengan keyboard atau mouse eksternal tetap terdeteksi. VR dan TV dikecualikan.
@@ -124,7 +124,7 @@ local FEATURES = {
 	{ key = "particles", group = G_OBJECT, label = "Particle & efek",        desc = "Particle, trail, beam, highlight",   objects = true },
 	{ key = "lights",    group = G_OBJECT, label = "Lampu dinamis",          desc = "Matikan PointLight dan SpotLight",   objects = true },
 	{ key = "materials", group = G_OBJECT, label = "Material polos",         desc = "Tanpa pantulan material",            objects = true },
-	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",            desc = "Detail mesh diturunkan",             objects = true },
+	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",            desc = "Sering diblokir Roblox",             objects = true },
 	{ key = "hide",      group = G_OBJECT, label = "Part tembus transparan", desc = "Part tanpa tabrakan disembunyikan",  objects = true },
 	{ key = "decals",    group = G_OBJECT, label = "Decal & texture",        desc = "Sembunyikan decal dan texture",      objects = true },
 	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",         desc = "Label 3D jauh tidak digambar",       objects = true },
@@ -486,20 +486,48 @@ local function removePBR(sa)
 	end
 end
 
+-- Pemasangan kembali dicicil per frame agar tidak macet di map yang banyak PBR
+local pbrJob = { running = false, again = false }
+
 local function restorePBR()
-	for sa, parent in pairs(pbrRemoved) do
-		-- Catatan hanya dihapus jika pemasangan kembali benar-benar berhasil
-		local ok = pcall(function()
-			sa.Parent = parent
-		end)
-		if ok then
-			pbrRemoved[sa] = nil
+	if next(pbrRemoved) == nil then
+		return
+	end
+	pbrJob.again = true
+	if pbrJob.running then
+		return
+	end
+	pbrJob.running = true
+	task.spawn(function()
+		while pbrJob.again do
+			pbrJob.again = false
+			local list = {}
+			for sa in pairs(pbrRemoved) do
+				list[#list + 1] = sa
+			end
+			local start = os.clock()
+			for _, sa in ipairs(list) do
+				if eff("pbr") then
+					break -- dinyalakan lagi saat sedang memulihkan
+				end
+				local parent = pbrRemoved[sa]
+				-- Catatan hanya dihapus jika pemasangan kembali benar-benar berhasil
+				if parent and pcall(function()
+					sa.Parent = parent
+				end) then
+					pbrRemoved[sa] = nil
+				end
+				if os.clock() - start >= 0.0015 then
+					task.wait()
+					start = os.clock()
+				end
+			end
 		end
-	end
-	-- Sisa yang gagal tetap dicatat; pembersihan berkala membuang yang part-nya sudah di-Destroy
-	if next(pbrRemoved) ~= nil then
-		schedulePBRPrune()
-	end
+		pbrJob.running = false
+		if next(pbrRemoved) ~= nil then
+			schedulePBRPrune()
+		end
+	end)
 end
 local function applyGlobal()
 	lastSelfQuality = os.clock()
@@ -580,30 +608,62 @@ for _, name in ipairs(CONFIG.ExcludeNames) do
 	excludeNames[name] = true
 end
 
+-- Hasil pemeriksaan induk dicache selama satu gelombang pemrosesan, supaya
+-- ribuan part dalam model yang sama tidak menelusuri induknya berulang-ulang
+local cache = {
+	excluded = setmetatable({}, { __mode = "k" }),
+	hide = setmetatable({}, { __mode = "k" }),
+	char = setmetatable({}, { __mode = "k" }),
+}
+
+local function clearCaches()
+	table.clear(cache.excluded)
+	table.clear(cache.hide)
+	table.clear(cache.char)
+end
+
+local function selfExcluded(obj)
+	return excludeNames[obj.Name]
+		or obj:GetAttribute("NoOptimize") == true
+		or CollectionService:HasTag(obj, CONFIG.ExcludeTag)
+end
+
+local function ancestorExcluded(cur)
+	if not cur or cur == Workspace or cur == Lighting or cur == game then
+		return false
+	end
+	local result = cache.excluded[cur]
+	if result == nil then
+		result = selfExcluded(cur) or ancestorExcluded(cur.Parent)
+		cache.excluded[cur] = result
+	end
+	return result
+end
+
 -- Objek dikecualikan jika dirinya atau salah satu induknya ditandai
 local function isExcluded(obj)
-	local cur = obj
-	while cur and cur ~= Workspace and cur ~= Lighting and cur ~= game do
-		if excludeNames[cur.Name]
-			or cur:GetAttribute("NoOptimize") == true
-			or CollectionService:HasTag(cur, CONFIG.ExcludeTag) then
-			return true
-		end
-		cur = cur.Parent
+	if obj == Workspace or obj == Lighting then
+		return false
 	end
-	return false
+	return selfExcluded(obj) or ancestorExcluded(obj.Parent)
 end
 
 -- Bagian dari karakter? (agar aksesori, badan, dan wajah tidak ikut hilang)
-local function isInCharacter(obj)
-	local model = obj:FindFirstAncestorOfClass("Model")
-	while model do
-		if model:FindFirstChildOfClass("Humanoid") then
-			return true
-		end
-		model = model:FindFirstAncestorOfClass("Model")
+local function modelHasHumanoid(model)
+	if not model then
+		return false
 	end
-	return false
+	local result = cache.char[model]
+	if result == nil then
+		result = model:FindFirstChildOfClass("Humanoid") ~= nil
+			or modelHasHumanoid(model:FindFirstAncestorOfClass("Model"))
+		cache.char[model] = result
+	end
+	return result
+end
+
+local function isInCharacter(obj)
+	return modelHasHumanoid(obj:FindFirstAncestorOfClass("Model"))
 end
 
 -- Pengecualian khusus fitur "Part tembus transparan" (di luar NoOptimize dan
@@ -650,18 +710,27 @@ local function isProtectedName(name)
 	return cached
 end
 
-local function isHideExcluded(obj)
-	local cur = obj
-	while cur and cur ~= Workspace and cur ~= game do
-		if hideExcludeNames[cur.Name]
-			or isProtectedName(cur.Name)
-			or cur:GetAttribute(CONFIG.HideExcludeTag) == true
-			or CollectionService:HasTag(cur, CONFIG.HideExcludeTag) then
-			return true
-		end
-		cur = cur.Parent
+local function selfHideExcluded(obj)
+	return hideExcludeNames[obj.Name]
+		or isProtectedName(obj.Name)
+		or obj:GetAttribute(CONFIG.HideExcludeTag) == true
+		or CollectionService:HasTag(obj, CONFIG.HideExcludeTag)
+end
+
+local function ancestorHideExcluded(cur)
+	if not cur or cur == Workspace or cur == game then
+		return false
 	end
-	return false
+	local result = cache.hide[cur]
+	if result == nil then
+		result = selfHideExcluded(cur) or ancestorHideExcluded(cur.Parent)
+		cache.hide[cur] = result
+	end
+	return result
+end
+
+local function isHideExcluded(obj)
+	return selfHideExcluded(obj) or ancestorHideExcluded(obj.Parent)
 end
 
 -- Part milik tool atau aksesori yang tergeletak di Workspace
@@ -780,6 +849,10 @@ local function canHide(part)
 	end
 	return not isHideExcluded(part)
 end
+-- RenderFidelity biasanya tidak boleh ditulis saat game berjalan. Setelah
+-- beberapa kali gagal, berhenti mencoba agar tidak membuang waktu per mesh
+local meshFails = 0
+
 -- Samakan keadaan objek dengan pengaturan saat ini (idempoten)
 local function sync(obj)
 	local cls = obj.ClassName
@@ -826,7 +899,17 @@ local function sync(obj)
 		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
 		-- memutus langkah lain
 		if MESHLIKE[cls] then
-			pcall(setProp, obj, "RenderFidelity", eff("mesh") and allowed, Enum.RenderFidelity.Performance)
+			local want = eff("mesh") and allowed
+			if not want or meshFails < 5 then
+				local ok = pcall(setProp, obj, "RenderFidelity", want, Enum.RenderFidelity.Performance)
+				if not ok then
+					meshFails += 1
+					if meshFails == 5 then
+						lastEvent = "Mesh ringan diblokir Roblox, dilewati"
+						logError(lastEvent)
+					end
+				end
+			end
 		end
 	end
 end
@@ -853,6 +936,47 @@ local SCAN_SLICE = 0.0003 -- target lama kerja antar pengecekan jam (detik)
 local budgetDebt, lastDeadline = 0, 0 -- kelebihan waktu frame sebelumnya dipotong dari frame berikutnya
 
 local rescan -- diisi di bawah (dipakai step untuk menangkap objek yang tertinggal)
+local rescanPending = false
+local scanActive = false -- true selama pemindaian ulang berjalan (untuk teks status)
+
+-- Saat satu fitur diubah, hanya jenis objek yang terpengaruh yang diproses ulang
+local FEATURE_CATS = {
+	shadows = { "part", "light" },
+	post = { "post" },
+	particles = { "particle" },
+	lights = { "light" },
+	materials = { "part" },
+	mesh = { "part" },
+	hide = { "part" },
+	decals = { "decal" },
+	ui3d = { "billboard" },
+	nametag = { "humanoid" },
+	pbr = { "surface", "part" },
+}
+local dirty = { all = true, cats = {} }
+
+local function wanted(cls)
+	if dirty.all then
+		return true
+	end
+	local cat = "part"
+	if PARTICLES[cls] then
+		cat = "particle"
+	elseif LIGHTS[cls] then
+		cat = "light"
+	elseif POST_EFFECTS[cls] or cls == "Atmosphere" then
+		cat = "post"
+	elseif cls == "BillboardGui" then
+		cat = "billboard"
+	elseif cls == "Decal" or cls == "Texture" then
+		cat = "decal"
+	elseif cls == "Humanoid" then
+		cat = "humanoid"
+	elseif cls == "SurfaceAppearance" then
+		cat = "surface"
+	end
+	return dirty.cats[cat] == true
+end
 
 -- Pemindaian bertahap: pohon objek ditelusuri sedikit demi sedikit tiap frame,
 -- bukan sekali lewat GetDescendants yang bisa memakan puluhan ms di map besar.
@@ -905,7 +1029,7 @@ local function feedRestore()
 		local obj = restoreList[restoreIdx]
 		restoreList[restoreIdx] = nil -- lepas rujukan kuat secepatnya
 		restoreIdx += 1
-		if obj then
+		if obj and wanted(obj.ClassName) then
 			tail += 1
 			queue[tail] = obj
 		end
@@ -961,7 +1085,7 @@ local function scanSome(deadline)
 			if relevant == nil then
 				relevant = isRelevant(obj)
 			end
-			if relevant then
+			if relevant and wanted(cls) then
 				tail += 1
 				queue[tail] = obj
 			end
@@ -1082,14 +1206,21 @@ local function stepInner(dt)
 
 	-- Selesai: reset dan matikan koneksi sampai ada pekerjaan baru
 	resetQueue()
+	clearCaches()
+	if not rescanPending then
+		dirty.all = false
+		table.clear(dirty.cats)
+	end
 	if CONFIG.DebugPrint and batchCount > 0 then
 		print(("[MobileOptimizer v%s] %d objek diproses, %d gagal"):format(VERSION, batchCount, errorCount))
 	end
+	-- Objek baru yang muncul sesekali tidak mengubah teks status (hindari kedip)
 	if errorCount > 0 then
 		setStatus(("Selesai, %d error (lihat tab Statistik)"):format(errorCount))
-	else
+	elseif scanActive then
 		setStatus(("Selesai (%d objek)"):format(batchCount))
 	end
+	scanActive = false
 	batchCount = 0
 	errorCount = 0
 	if connection then
@@ -1101,6 +1232,7 @@ local function stepInner(dt)
 	-- (objek yang sudah diproses dilewati karena versinya sama)
 	if overflow then
 		overflow = false
+		dirty.all = true -- objek yang terlewat bisa dari jenis apa saja
 		rescan()
 	end
 end
@@ -1113,14 +1245,13 @@ end
 local function ensureRunning()
 	if not connection then
 		connection = RunService.Heartbeat:Connect(step)
-		setStatus("Memproses...")
 	end
 end
 
 -- Scan ulang seluruh objek (dipecah per frame oleh step)
 rescan = function()
-	resetQueue()
-	resetScan()
+	resetScan() -- antrean dibiarkan: objek baru yang menunggu tidak boleh hilang
+	clearCaches()
 	scanLists[1] = { Lighting, Workspace }
 	scanIdx[1] = 1
 	scanTop = 1
@@ -1130,10 +1261,21 @@ rescan = function()
 		restoreN += 1
 		restoreList[restoreN] = obj
 	end
+	scanActive = true
+	setStatus("Memproses...")
 	ensureRunning()
 end
-local rescanPending = false
-local function scheduleRescan()
+-- keys = daftar fitur yang berubah; nil = semua jenis objek
+local function scheduleRescan(keys)
+	if keys then
+		for _, key in ipairs(keys) do
+			for _, cat in ipairs(FEATURE_CATS[key] or {}) do
+				dirty.cats[cat] = true
+			end
+		end
+	else
+		dirty.all = true
+	end
 	version += 1
 	if rescanPending then
 		return
@@ -1149,6 +1291,9 @@ local function onAdded(obj)
 	-- Objek yang sudah diproses pada versi pengaturan ini tidak perlu antre lagi
 	if processed[obj] == version then
 		return
+	end
+	if obj.ClassName == "Humanoid" then
+		table.clear(cache.char) -- model ini sekarang dianggap karakter
 	end
 	if isRelevant(obj) then
 		-- Antrean terlalu panjang: jangan menumpuk lagi; objek ini akan tertangkap
@@ -1184,7 +1329,7 @@ local function onToggle(key)
 	applyGlobal()
 	refreshUI()
 	if key == nil or OBJECT_FEATURE[key] then
-		scheduleRescan()
+		scheduleRescan(key and { key } or nil)
 	end
 end
 
@@ -1203,14 +1348,20 @@ end
 
 applyPreset = function(preset)
 	restoreQuality()
+	local changed = {}
 	for key, value in pairs(preset.flags) do
+		if flags[key] ~= value and OBJECT_FEATURE[key] then
+			changed[#changed + 1] = key
+		end
 		flags[key] = value
 	end
 	qualityLevel = preset.level
 	qualityTarget = resolveQuality(qualityLevel)
 	applyGlobal()
 	refreshUI()
-	scheduleRescan()
+	if #changed > 0 then
+		scheduleRescan(changed)
+	end
 end
 
 local function presetMatches(preset)
@@ -2654,10 +2805,9 @@ local function buildUI()
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
 		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama), dan tidak memantau saat aplikasi di background, optimizer sedang bekerja, Hemat daya aktif, atau sudah di preset Hemat. "
 		.. "Grafik FPS hanya terisi saat panel terbuka. Jika ada error, lihat Log error di tab Statistik.")
-	infoCard("Baru di v" .. VERSION, "Pemulihan pengaturan hanya menghapus catatan jika benar-benar berhasil. "
-		.. "Catatan PBR hanya dibuang untuk part yang sudah di-Destroy. Pemindaian melewati kelas yang "
-		.. "tidak mungkin berisi objek target, jarak pengecekan waktu menyesuaikan kecepatan HP, "
-		.. "kelebihan waktu frame dipotong dari frame berikutnya, cache nama dibatasi ukurannya, dan antrean pemindaian dan antrean pemulihan kini dibatasi agar memori tidak membengkak di map besar.")
+	infoCard("Baru di v" .. VERSION, "Mengubah satu fitur hanya memproses ulang objek yang terkait. "
+		.. "Pemeriksaan pengecualian dicache, tekstur PBR dipasang kembali bertahap, animasi buka panel "
+		.. "lebih ringan, dan Mesh ringan berhenti mencoba jika diblokir Roblox.")
 
 	-- =====================================================
 	-- Posisi panel, ukuran, meter, buka/tutup
@@ -2799,10 +2949,10 @@ local function buildUI()
 			fadeToken += 1
 			setButtonFaded(false)
 			placePanel()
-			local target = uiScalePct / 100
-			panelScale.Scale = target * 0.94
+			local target = panel.Position
+			panel.Position = target + UDim2.fromOffset(0, 12)
 			panel.Visible = true
-			tween(panelScale, TWEEN_UI, { Scale = target })
+			tween(panel, TWEEN_UI, { Position = target })
 			startMeter()
 		else
 			panel.Visible = false
