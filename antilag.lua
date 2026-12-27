@@ -18,7 +18,6 @@ local CONFIG = {
 	FadeDelay = 3,              -- detik sebelum tombol memudar
 	AnimateUI = true,           -- false = tanpa animasi UI (lebih ringan di HP kelas ringan)
 	UIScalePercent = 100,       -- ukuran UI awal, 80 sampai 120
-	QualityLevel = 3,           -- level grafis awal, 1 (paling ringan) sampai 10
 	FrameBudgetMs = 1.5,        -- waktu maksimal per frame untuk memproses (ms), dicek setelah tiap objek
 	DebugPrint = false,         -- cetak jumlah objek yang diproses ke Output
 	BillboardMaxDistance = 120, -- jarak maksimal BillboardGui digambar (stud)
@@ -30,15 +29,13 @@ local CONFIG = {
 
 	-- Keadaan awal tiap fitur (bisa diubah lewat UI saat bermain)
 	Defaults = {
-		quality = true,   -- grafis ke level yang dipilih
 		shadows = true,   -- matikan shadow (termasuk shadow milik lampu)
 		lighting = true,  -- matikan fog dan pantulan lingkungan
-		terrain = true,   -- air dan dekorasi terrain disederhanakan
+		terrain = true,   -- air terrain disederhanakan (datar, tanpa pantulan)
 		post = true,      -- Bloom, Blur, SunRays, DepthOfField, Clouds, Atmosphere
 		particles = true, -- Particle, Trail, Smoke, Fire, Sparkles, Beam, Highlight
 		lights = false,   -- matikan PointLight, SpotLight, SurfaceLight
 		materials = false, -- part jadi SmoothPlastic, tanpa reflectance
-		mesh = true,      -- RenderFidelity = Performance
 		hide = false,     -- part tembus (CanCollide=false) jadi transparan
 		decals = false,   -- decal dan texture disembunyikan
 		ui3d = true,      -- BillboardGui jauh tidak digambar
@@ -60,7 +57,7 @@ local CONFIG = {
 }
 -- ===========================================
 
-local VERSION = "1.4.11"
+local VERSION = "1.5.0"
 
 -- Deteksi HP/tablet lewat platform, bukan ada tidaknya keyboard, supaya perangkat
 -- dengan keyboard atau mouse eksternal tetap terdeteksi. VR dan TV dikecualikan.
@@ -86,7 +83,7 @@ local function detectMobile()
 		end
 	end
 	-- Platform tidak diketahui: andalkan layar sentuh tanpa keyboard
-	return UIS.TouchEnabled and not UIS.KeyboardEnabled
+	return UIS.TouchEnabled and not (UIS.KeyboardEnabled and UIS.MouseEnabled)
 end
 
 local isMobile = detectMobile()
@@ -116,15 +113,13 @@ end
 local G_VISUAL, G_OBJECT, G_OTHER = "Grafis & cahaya", "Objek", "Lainnya"
 
 local FEATURES = {
-	{ key = "quality",   group = G_VISUAL, label = "Grafis rendah",          desc = "Turunkan level grafis Roblox",       objects = false },
 	{ key = "shadows",   group = G_VISUAL, label = "Shadow",                 desc = "Matikan bayangan",                   objects = true },
 	{ key = "lighting",  group = G_VISUAL, label = "Lighting ringan",        desc = "Tanpa kabut dan pantulan",           objects = false },
-	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",          desc = "Air datar, tanpa rumput",            objects = false },
+	{ key = "terrain",   group = G_VISUAL, label = "Air & terrain",          desc = "Air datar tanpa ombak",            objects = false },
 	{ key = "post",      group = G_VISUAL, label = "Efek layar & atmosfer",  desc = "Bloom, blur, awan, atmosfer",        objects = true },
 	{ key = "particles", group = G_OBJECT, label = "Particle & efek",        desc = "Particle, trail, beam, highlight",   objects = true },
 	{ key = "lights",    group = G_OBJECT, label = "Lampu dinamis",          desc = "Matikan PointLight dan SpotLight",   objects = true },
 	{ key = "materials", group = G_OBJECT, label = "Material polos",         desc = "Tanpa pantulan material",            objects = true },
-	{ key = "mesh",      group = G_OBJECT, label = "Mesh ringan",            desc = "Sering diblokir Roblox",             objects = true },
 	{ key = "hide",      group = G_OBJECT, label = "Part tembus transparan", desc = "Part tanpa tabrakan disembunyikan",  objects = true },
 	{ key = "decals",    group = G_OBJECT, label = "Decal & texture",        desc = "Sembunyikan decal dan texture",      objects = true },
 	{ key = "ui3d",      group = G_OBJECT, label = "Billboard jauh",         desc = "Label 3D jauh tidak digambar",       objects = true },
@@ -138,28 +133,28 @@ local FEATURES = {
 local PRESETS = {
 	{
 		name = "Hemat",
-		level = 1,
+		info = "Maksimal",
 		flags = {
-			quality = true, shadows = true, lighting = true, terrain = true, post = true,
-			particles = true, lights = true, materials = true, mesh = true, hide = true, decals = true,
+			shadows = true, lighting = true, terrain = true, post = true,
+			particles = true, lights = true, materials = true, hide = true, decals = true,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
 	{
 		name = "Seimbang",
-		level = 3,
+		info = "Sedang",
 		flags = {
-			quality = true, shadows = true, lighting = true, terrain = true, post = true,
-			particles = true, lights = false, materials = false, mesh = true, hide = false, decals = false,
+			shadows = true, lighting = true, terrain = true, post = true,
+			particles = true, lights = false, materials = false, hide = false, decals = false,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
 	{
 		name = "Cantik",
-		level = 8,
+		info = "Visual",
 		flags = {
-			quality = true, shadows = false, lighting = false, terrain = false, post = false,
-			particles = false, lights = false, materials = false, mesh = false, hide = false, decals = false,
+			shadows = false, lighting = false, terrain = false, post = false,
+			particles = false, lights = false, materials = false, hide = false, decals = false,
 			ui3d = true, nametag = false, coregui = false, pbr = false,
 		},
 	},
@@ -212,11 +207,9 @@ end
 
 -- Nama yang tampil di log jika sebuah pengaturan global tidak bisa diterapkan
 local GLOBAL_LABEL = {
-	quality = "Level grafis",
 	shadows = "Shadow global",
 	fog = "Fog",
 	specular = "Pantulan lingkungan",
-	t_decoration = "Dekorasi terrain",
 	t_waveSize = "Air terrain",
 	t_waveSpeed = "Air terrain",
 	t_reflect = "Air terrain",
@@ -235,17 +228,6 @@ local function reportGlobal(id, ok)
 	end
 end
 
-local function resolveQuality(n)
-	for _, item in ipairs(Enum.QualityLevel:GetEnumItems()) do
-		if item.Value == n then
-			return item
-		end
-	end
-	return Enum.QualityLevel.Level01
-end
-
-local qualityLevel = math.clamp(CONFIG.QualityLevel, 1, 10)
-local qualityTarget = resolveQuality(qualityLevel)
 local terrain = Workspace:FindFirstChildOfClass("Terrain")
 
 -- Nilai asli global (kunci berupa string). Restore hanya dilakukan jika
@@ -293,13 +275,6 @@ local function syncGlobal(id, inst, prop, on, newValue)
 		end
 	end
 end
-local lastSelfQuality = 0 -- waktu terakhir kita sendiri mengubah level grafis
-
-local function restoreQuality()
-	lastSelfQuality = os.clock()
-	syncGlobal("quality", settings().Rendering, "QualityLevel", false, qualityTarget)
-end
-
 -- Chat dan player list bawaan Roblox
 local CORE_TYPES = { Enum.CoreGuiType.PlayerList, Enum.CoreGuiType.Chat }
 local CSaved = {}
@@ -366,6 +341,9 @@ end
 -- optimizer sedang bekerja (FPS saat itu tidak mewakili)
 local connection = nil
 local autoConn = nil
+local isBusy = function() -- diisi di bagian antrean
+	return false
+end
 
 local autoFocusConns = {}
 
@@ -412,7 +390,7 @@ local function startAuto()
 			resetWindow() -- jeda panjang (background atau macet total): buang data
 			return
 		end
-		if connection then
+		if isBusy() then
 			return -- optimizer sedang bekerja: frame ini tidak mewakili game
 		end
 		frames += 1
@@ -440,49 +418,15 @@ local function startAuto()
 	end)
 end
 -- Tekstur PBR: SurfaceAppearance dilepas dari part-nya (bukan dihapus) supaya
--- bisa dipasang kembali. Nilai tabel bersifat weak: part asal yang sudah tidak
--- dirujuk siapa pun ikut menghapus catatannya. Part yang hanya sementara keluar
--- dari game (misalnya pooling) tetap dicatat; pembersihan berkala hanya membuang
--- catatan milik part yang benar-benar sudah di-Destroy.
-local pbrRemoved = setmetatable({}, { __mode = "v" }) -- SurfaceAppearance -> part asal
-local pbrPruning = false
-local PBR_PRUNE_INTERVAL = 30
-
--- Instance yang sudah di-Destroy tidak bisa dipindahkan lagi (Parent terkunci)
-local function isDestroyed(inst)
-	return not pcall(function()
-		inst.Parent = inst.Parent
-	end)
-end
-
-local function prunePBR()
-	for sa, parent in pairs(pbrRemoved) do
-		if not parent:IsDescendantOf(game) and isDestroyed(parent) then
-			pbrRemoved[sa] = nil
-		end
-	end
-end
-
-local function schedulePBRPrune()
-	if pbrPruning then
-		return
-	end
-	pbrPruning = true
-	task.delay(PBR_PRUNE_INTERVAL, function()
-		pbrPruning = false
-		prunePBR()
-		if next(pbrRemoved) ~= nil then
-			schedulePBRPrune()
-		end
-	end)
-end
+-- bisa dipasang kembali. Catatan milik part yang sudah lama keluar dari game
+-- dibuang oleh pembersihan berkala (startPrune).
+local pbrRemoved = {} -- SurfaceAppearance -> part asal
 
 local function removePBR(sa)
 	local parent = sa.Parent
 	if parent then
 		pbrRemoved[sa] = parent
 		sa.Parent = nil
-		schedulePBRPrune()
 	end
 end
 
@@ -524,14 +468,9 @@ local function restorePBR()
 			end
 		end
 		pbrJob.running = false
-		if next(pbrRemoved) ~= nil then
-			schedulePBRPrune()
-		end
 	end)
 end
 local function applyGlobal()
-	lastSelfQuality = os.clock()
-	syncGlobal("quality", settings().Rendering, "QualityLevel", eff("quality"), qualityTarget)
 	syncGlobal("shadows", Lighting, "GlobalShadows", eff("shadows"), false)
 
 	local light = eff("lighting")
@@ -540,7 +479,6 @@ local function applyGlobal()
 
 	if terrain then
 		local on = eff("terrain")
-		syncGlobal("t_decoration", terrain, "Decoration", on, false)
 		syncGlobal("t_waveSize", terrain, "WaterWaveSize", on, 0)
 		syncGlobal("t_waveSpeed", terrain, "WaterWaveSpeed", on, 0)
 		syncGlobal("t_reflect", terrain, "WaterReflectance", on, 0)
@@ -587,12 +525,7 @@ local LIGHTS = {
 	SurfaceLight = true,
 }
 
--- Kelas mesh yang punya properti RenderFidelity
-local MESHLIKE = {
-	MeshPart = true,
-	UnionOperation = true,
-	IntersectOperation = true,
-}
+local NO_LIFETIME = NumberRange.new(0)
 
 local SPECIAL = {
 	Atmosphere = true,
@@ -753,9 +686,9 @@ local function isRelevant(obj)
 end
 
 --[[
-  Nilai asli disimpan di tabel weak-key (saved[obj][NamaProperti]), bukan
-  Attribute: lebih cepat, tidak menyentuh objek game, dan tetap hilang
-  otomatis bersama objeknya.
+  Nilai asli disimpan di saved[obj][NamaProperti]. Tabelnya sengaja TIDAK weak:
+  di Roblox, referensi Instance di tabel weak bisa hilang walau objeknya masih
+  ada, sehingga nilai asli lenyap dan fitur tidak bisa dikembalikan.
 
   wantOn = true  : pasang newValue. Jika nilai saat ini berbeda dari newValue,
                    nilai itu dicatat sebagai nilai asli HANYA jika belum ada
@@ -764,7 +697,7 @@ end
   wantOn = false : kembalikan nilai asli, hanya jika nilai saat ini masih
                    newValue (belum diubah game).
 ]]
-local saved = setmetatable({}, { __mode = "k" })
+local saved = {} -- referensi kuat; dibersihkan berkala (lihat startPrune)
 
 local function setProp(obj, key, wantOn, newValue)
 	if wantOn then
@@ -849,10 +782,6 @@ local function canHide(part)
 	end
 	return not isHideExcluded(part)
 end
--- RenderFidelity biasanya tidak boleh ditulis saat game berjalan. Setelah
--- beberapa kali gagal, berhenti mencoba agar tidak membuang waktu per mesh
-local meshFails = 0
-
 -- Samakan keadaan objek dengan pengaturan saat ini (idempoten)
 local function sync(obj)
 	local cls = obj.ClassName
@@ -865,7 +794,12 @@ local function sync(obj)
 	elseif POST_EFFECTS[cls] then
 		setProp(obj, "Enabled", eff("post") and not excluded, false)
 	elseif PARTICLES[cls] then
-		setProp(obj, "Enabled", eff("particles") and not excluded, false)
+		local on = eff("particles") and not excluded
+		setProp(obj, "Enabled", on, false)
+		if cls == "ParticleEmitter" then
+			-- Enabled=false tidak menahan :Emit(); umur 0 membuat partikelnya tidak tampil
+			setProp(obj, "Lifetime", on, NO_LIFETIME)
+		end
 	elseif LIGHTS[cls] then
 		setProp(obj, "Enabled", eff("lights") and not excluded, false)
 		setProp(obj, "Shadows", eff("shadows") and not excluded, false)
@@ -895,23 +829,44 @@ local function sync(obj)
 
 		local hide = eff("hide") and allowed and not obj.CanCollide and canHide(obj)
 		setProp(obj, "Transparency", hide, 1)
+	end
+end
 
-		-- Dipisah: RenderFidelity bisa gagal di sebagian objek, jangan sampai
-		-- memutus langkah lain
-		if MESHLIKE[cls] then
-			local want = eff("mesh") and allowed
-			if not want or meshFails < 5 then
-				local ok = pcall(setProp, obj, "RenderFidelity", want, Enum.RenderFidelity.Performance)
-				if not ok then
-					meshFails += 1
-					if meshFails == 5 then
-						lastEvent = "Mesh ringan diblokir Roblox, dilewati"
-						logError(lastEvent)
+-- ---------- Pembersihan catatan objek yang sudah hilang ----------
+local PRUNE_INTERVAL = 30 -- detik
+local PRUNE_ROUNDS = 4    -- dibuang jika 4 kali berturut-turut di luar game
+local function startPrune()
+	local gone = {}
+	task.spawn(function()
+		while true do
+			task.wait(PRUNE_INTERVAL)
+			local list = {}
+			for obj in pairs(saved) do
+				list[#list + 1] = { saved, obj, obj }
+			end
+			for sa, parent in pairs(pbrRemoved) do
+				list[#list + 1] = { pbrRemoved, sa, parent }
+			end
+			local nextGone = {}
+			local start = os.clock()
+			for _, item in ipairs(list) do
+				local store, key, anchor = item[1], item[2], item[3]
+				if not anchor:IsDescendantOf(game) then
+					local n = (gone[key] or 0) + 1
+					if n >= PRUNE_ROUNDS then
+						store[key] = nil
+					else
+						nextGone[key] = n
 					end
 				end
+				if os.clock() - start >= 0.001 then
+					task.wait()
+					start = os.clock()
+				end
 			end
+			gone = nextGone
 		end
-	end
+	end)
 end
 
 -- ---------- Antrean pemrosesan (per frame, dengan batas waktu) ----------
@@ -946,7 +901,6 @@ local FEATURE_CATS = {
 	particles = { "particle" },
 	lights = { "light" },
 	materials = { "part" },
-	mesh = { "part" },
 	hide = { "part" },
 	decals = { "decal" },
 	ui3d = { "billboard" },
@@ -1046,7 +1000,7 @@ local LEAF_CLASSES = {
 	StringValue = true, IntValue = true, NumberValue = true, BoolValue = true,
 	ObjectValue = true, Color3Value = true, Vector3Value = true, CFrameValue = true,
 	BrickColorValue = true, ClickDetector = true, ProximityPrompt = true,
-	Camera = true, Terrain = true, Sky = true,
+	Terrain = true, Sky = true,
 }
 local leafCache = {}
 
@@ -1128,6 +1082,10 @@ local function scanSome(deadline)
 	end
 	return false
 end
+isBusy = function()
+	return scanActive or tail - head >= 200
+end
+
 local function stepInner(dt)
 	-- Budget menyesuaikan diri: kecil saat frame sedang lambat, dan sedikit
 	-- lebih besar hanya jika frame sehat tetapi antrean menumpuk
@@ -1164,7 +1122,7 @@ local function stepInner(dt)
 		queue[head] = nil
 		head += 1
 		-- obj.Parent: lewati objek yang sudah dihapus dari game saat menunggu antrean
-		if obj and obj.Parent and processed[obj] ~= version and isRelevant(obj) then
+		if obj and (obj.Parent or saved[obj]) and processed[obj] ~= version and isRelevant(obj) then
 			processed[obj] = version
 			local success, err = pcall(sync, obj)
 			batchCount += 1
@@ -1333,21 +1291,7 @@ local function onToggle(key)
 	end
 end
 
-local function setQualityLevel(n)
-	n = math.clamp(n, 1, 10)
-	if n == qualityLevel then
-		return
-	end
-	restoreQuality() -- kembalikan dulu dengan target lama
-	qualityLevel = n
-	qualityTarget = resolveQuality(n)
-	lastEvent = "Level grafis diubah ke " .. n
-	applyGlobal()
-	refreshUI()
-end
-
 applyPreset = function(preset)
-	restoreQuality()
 	local changed = {}
 	for key, value in pairs(preset.flags) do
 		if flags[key] ~= value and OBJECT_FEATURE[key] then
@@ -1355,8 +1299,6 @@ applyPreset = function(preset)
 		end
 		flags[key] = value
 	end
-	qualityLevel = preset.level
-	qualityTarget = resolveQuality(qualityLevel)
 	applyGlobal()
 	refreshUI()
 	if #changed > 0 then
@@ -1365,7 +1307,7 @@ applyPreset = function(preset)
 end
 
 local function presetMatches(preset)
-	if not active or qualityLevel ~= preset.level then
+	if not active then
 		return false
 	end
 	for key, value in pairs(preset.flags) do
@@ -1446,12 +1388,6 @@ local function readInstanceCount()
 	return nil
 end
 
-local function readQuality()
-	return settings().Rendering.QualityLevel
-end
-local function shortLevel(item)
-	return (item.Name:gsub("^Level0*", ""))
-end
 local function fmtInt(n)
 	local s = tostring(math.floor(n + 0.5))
 	local r = s:reverse():gsub("(%d%d%d)", "%1.")
@@ -2060,7 +1996,7 @@ local function buildUI()
 			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = C.sub,
-			Text = "Level " .. preset.level,
+			Text = preset.info,
 		}, b)
 		b.Activated:Connect(function()
 			lastEvent = "Preset " .. preset.name .. " diterapkan"
@@ -2161,16 +2097,6 @@ local function buildUI()
 			end,
 		}
 	end
-
-	makeStepperRow("Level grafis", "1 = paling ringan", function()
-		return tostring(qualityLevel)
-	end, function()
-		setQualityLevel(qualityLevel - 1)
-	end, function()
-		setQualityLevel(qualityLevel + 1)
-	end, function()
-		return not eff("quality")
-	end)
 
 	-- Kategori + baris fitur
 	local function sectionHeader(text)
@@ -2478,7 +2404,6 @@ local function buildUI()
 			Text = "-",
 		}, row)
 	end
-	detailRow(1, "quality", "Level grafis aktif")
 	detailRow(2, "errors", "Error")
 	detailRow(3, "device", "Input perangkat")
 	detailRow(4, "screen", "Ukuran layar")
@@ -2610,7 +2535,7 @@ local function buildUI()
 		if saverOn then
 			hint = "Hemat daya aktif: render 3D mati"
 		elseif fps < 30 then
-			hint = "HP berat: turunkan level grafis"
+			hint = "Berat: turunkan grafis di menu Roblox"
 		elseif ping and ping > 200 then
 			hint = "Ping tinggi: cek koneksi"
 		end
@@ -2626,18 +2551,6 @@ local function buildUI()
 		setText(statValues.done, fmtInt(totalProcessed))
 
 		-- Detail
-		local okQ, q = pcall(readQuality)
-		if okQ and typeof(q) == "EnumItem" then
-			if eff("quality") and q ~= qualityTarget then
-				setText(statValues.quality, ("%s (target %s)"):format(shortLevel(q), shortLevel(qualityTarget)))
-				setColor(statValues.quality, C.warn)
-			else
-				setText(statValues.quality, q.Name)
-				setColor(statValues.quality, C.text)
-			end
-		else
-			setText(statValues.quality, "-")
-		end
 		setText(statValues.errors, tostring(totalErrors))
 		setColor(statValues.errors, totalErrors > 0 and C.bad or C.text)
 		setText(statValues.screen, ("%d x %d"):format(gui.AbsoluteSize.X, gui.AbsoluteSize.Y))
@@ -2783,9 +2696,9 @@ local function buildUI()
 	infoCard("Cara pakai", "Ketuk kartu untuk menyalakan atau mematikan fitur. Mematikan fitur "
 		.. "mengembalikan nilai aslinya. Tombol bulat bisa digeser ke mana saja, ketuk sekali untuk "
 		.. "membuka atau menutup panel. Tombol memudar sendiri saat tidak dipakai.")
-	infoCard("Preset", "Hemat: semua pengurangan aktif (termasuk lampu dinamis), grafis level 1. "
-		.. "Seimbang: visual lebih bagus, tetap ringan, grafis level 3. "
-		.. "Cantik: hampir semua pengurangan mati, grafis level 8. "
+	infoCard("Preset", "Hemat: semua pengurangan aktif (termasuk lampu dinamis). "
+		.. "Seimbang: visual lebih bagus, tetap ringan. "
+		.. "Cantik: hampir semua pengurangan mati. "
 		.. "Preset yang sedang berlaku diberi garis biru dan namanya tampil di kartu status; "
 		.. "jika pengaturan diubah manual, namanya menjadi Kustom.")
 	infoCard("Membaca FPS dan ping", "FPS di bawah 30 berarti HP yang berat (rendering). "
@@ -2805,9 +2718,11 @@ local function buildUI()
 		.. "Chat dan player list bawaan mati selama saklarnya aktif. Mode otomatis pindah ke preset "
 		.. "Hemat sekali saja jika FPS rendah terus selama sekitar 10 detik (setelah 5 detik pertama), dan tidak memantau saat aplikasi di background, optimizer sedang bekerja, Hemat daya aktif, atau sudah di preset Hemat. "
 		.. "Grafik FPS hanya terisi saat panel terbuka. Jika ada error, lihat Log error di tab Statistik.")
-	infoCard("Baru di v" .. VERSION, "Mengubah satu fitur hanya memproses ulang objek yang terkait. "
-		.. "Pemeriksaan pengecualian dicache, tekstur PBR dipasang kembali bertahap, animasi buka panel "
-		.. "lebih ringan, dan Mesh ringan berhenti mencoba jika diblokir Roblox.")
+	infoCard("Level grafis", "Script game tidak diizinkan mengubah level grafis Roblox. Atur sendiri: "
+		.. "menu Roblox > Settings > Graphics Mode: Manual, lalu turunkan Graphics Quality.")
+	infoCard("Baru di v" .. VERSION, "Fitur yang dimatikan kembali ke nilai asli dengan lebih andal, "
+		.. "partikel dari Emit ikut disembunyikan, efek pada Camera ikut diproses, dan Mode otomatis "
+		.. "lebih akurat. Level grafis, Mesh ringan, dan penghapus rumput dibuang karena diblokir Roblox.")
 
 	-- =====================================================
 	-- Posisi panel, ukuran, meter, buka/tutup
@@ -3067,23 +2982,31 @@ end
 
 -- ---------- Jalankan ----------
 local addedConns = {} -- koneksi permanen; diputus saat pemain keluar
--- Level grafis diubah sistem lain (menu Roblox, script game)? Cukup dicatat;
--- kita tidak melawan perubahan itu supaya tidak terjadi tarik-menarik.
-pcall(function()
-	addedConns[#addedConns + 1] = settings().Rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
-		if not eff("quality") or os.clock() - lastSelfQuality < 1 then
+-- Game mengubah lighting saat bermain (ganti area, siang-malam): nilai baru dari
+-- game dicatat sebagai nilai asli, lalu pengaturan dipasang lagi (maks. 2x/detik)
+local reapplyPending = false
+local function watchLighting(prop, id, key, ours)
+	addedConns[#addedConns + 1] = Lighting:GetPropertyChangedSignal(prop):Connect(function()
+		local cur = Lighting[prop]
+		if not eff(key) or cur == ours then
 			return
 		end
-		local ok, cur = pcall(function()
-			return settings().Rendering.QualityLevel
-		end)
-		if ok and cur ~= qualityTarget then
-			lastEvent = "Level grafis diubah sistem lain: " .. cur.Name
+		GSaved[id] = cur
+		if reapplyPending then
+			return
 		end
+		reapplyPending = true
+		task.delay(0.5, function()
+			reapplyPending = false
+			applyGlobal()
+		end)
 	end)
-end)
+end
+watchLighting("GlobalShadows", "shadows", "shadows", false)
+watchLighting("FogEnd", "fog", "lighting", 1e6)
+watchLighting("EnvironmentSpecularScale", "specular", "lighting", 0)
 
--- Saat pemain keluar: kembalikan pengaturan global (grafis, chat, render 3D)
+-- Saat pemain keluar: kembalikan pengaturan global (cahaya, chat, render 3D)
 Players.PlayerRemoving:Connect(function(player)
 	if player == localPlayer then
 		active = false
@@ -3095,6 +3018,7 @@ Players.PlayerRemoving:Connect(function(player)
 	end
 end)
 applyGlobal()
+startPrune()
 
 if CONFIG.ShowUI then
 	local okUI, errUI = pcall(buildUI)
